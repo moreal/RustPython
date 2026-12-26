@@ -98,14 +98,8 @@ if sys.platform not in ("wasi", "emscripten"):
 import sys
 sys.modules["_hashlib"] = None
 import hashlib
-for name in ("md5", "sha1", "sha3_256"):
+for name in ("md5", "sha1", "sha256", "sha3_256"):
     getattr(hashlib, name)(b"a").hexdigest()
 hashlib.shake_128(b"a").hexdigest(4)
-if sys.implementation.name == "rustpython":
-    import _sha256
-    import _sha512
-
-    _sha256.sha256(b"a").hexdigest()
-    _sha512.sha512(b"a").hexdigest()
 """
     subprocess.run([sys.executable, "-c", code], check=True)

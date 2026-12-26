@@ -1,9 +1,26 @@
+pub(crate) use _sha2::module_def;
+
 #[pymodule]
-mod _sha512 {
-    use crate::hashlib::_hashlib::{HashArgs, PyHasher, openssl_sha384, openssl_sha512};
+mod _sha2 {
+    use crate::hashlib::_hashlib::{
+        HashArgs, PyHasher, openssl_sha224, openssl_sha256, openssl_sha384, openssl_sha512,
+    };
     use crate::vm::{
         Py, PyPayload, PyResult, VirtualMachine, builtins::PyModule, class::PyClassImpl,
     };
+
+    #[pyattr]
+    const _GIL_MINSIZE: usize = 2048;
+
+    #[pyfunction]
+    fn sha224(args: HashArgs, vm: &VirtualMachine) -> PyResult {
+        Ok(openssl_sha224(args, vm)?.into_pyobject(vm))
+    }
+
+    #[pyfunction]
+    fn sha256(args: HashArgs, vm: &VirtualMachine) -> PyResult {
+        Ok(openssl_sha256(args, vm)?.into_pyobject(vm))
+    }
 
     #[pyfunction]
     fn sha384(args: HashArgs, vm: &VirtualMachine) -> PyResult {
@@ -23,5 +40,3 @@ mod _sha512 {
         Ok(())
     }
 }
-
-pub(crate) use _sha512::module_def;
