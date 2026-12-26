@@ -56,7 +56,10 @@ pub mod module {
 
     #[cfg(target_os = "linux")]
     #[pyattr]
-    use rustpython_host_env::posix::PIDFD_NONBLOCK;
+    use rustpython_host_env::posix::{
+        PIDFD_NONBLOCK, RWF_APPEND, RWF_ATOMIC, RWF_DONTCACHE, RWF_DSYNC, RWF_HIPRI, RWF_NOWAIT,
+        RWF_SYNC,
+    };
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[pyattr]
@@ -1429,6 +1432,37 @@ pub mod module {
                 Err(err) => return Err(err.into_pyexception(vm)),
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[pyfunction]
+    fn preadv(
+        fd: ArgCInt,
+        buffers: PyObjectRef,
+        offset: libc::off_t,
+        flags: OptionalArg<ArgCInt>,
+        vm: &VirtualMachine,
+    ) -> PyResult<usize> {
+        let flags = flags.map_or(0, ArgCInt::into_primitive);
+        let read = |slices: &mut [io::IoSliceMut<'_>]| {
+            host_posix::preadv2(fd.value, slices, offset, flags)
+        };
+        read_into_buffers(&buffers, "preadv", read, vm)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[pyfunction]
+    fn pwritev(
+        fd: ArgCInt,
+        buffers: PyObjectRef,
+        offset: libc::off_t,
+        flags: OptionalArg<ArgCInt>,
+        vm: &VirtualMachine,
+    ) -> PyResult<usize> {
+        let flags = flags.map_or(0, ArgCInt::into_primitive);
+        let write =
+            |slices: &[io::IoSlice<'_>]| host_posix::pwritev2(fd.value, slices, offset, flags);
+        write_from_buffers(&buffers, "pwritev", write, vm)
     }
 
     #[pyfunction]

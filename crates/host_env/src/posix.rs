@@ -67,7 +67,10 @@ pub use libc::{
 };
 
 #[cfg(target_os = "linux")]
-pub use libc::PIDFD_NONBLOCK;
+pub use libc::{
+    PIDFD_NONBLOCK, RWF_APPEND, RWF_ATOMIC, RWF_DONTCACHE, RWF_DSYNC, RWF_HIPRI, RWF_NOWAIT,
+    RWF_SYNC,
+};
 
 #[cfg(any(target_os = "android", target_os = "linux"))]
 pub use libc::{
@@ -768,6 +771,38 @@ pub fn pread(fd: i32, buf: &mut [u8], offset: libc::off_t) -> std::io::Result<us
 
 pub fn pwrite(fd: i32, buf: &[u8], offset: libc::off_t) -> std::io::Result<usize> {
     let ret = unsafe { libc::pwrite(fd, buf.as_ptr().cast(), buf.len(), offset) };
+    if ret == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(ret as usize)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn preadv2(
+    fd: i32,
+    buffers: &mut [IoSliceMut<'_>],
+    offset: libc::off_t,
+    flags: i32,
+) -> std::io::Result<usize> {
+    let count = iovec_count(buffers.len())?;
+    let ret = unsafe { libc::preadv2(fd, buffers.as_ptr().cast(), count, offset, flags) };
+    if ret == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(ret as usize)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn pwritev2(
+    fd: i32,
+    buffers: &[IoSlice<'_>],
+    offset: libc::off_t,
+    flags: i32,
+) -> std::io::Result<usize> {
+    let count = iovec_count(buffers.len())?;
+    let ret = unsafe { libc::pwritev2(fd, buffers.as_ptr().cast(), count, offset, flags) };
     if ret == -1 {
         Err(std::io::Error::last_os_error())
     } else {
