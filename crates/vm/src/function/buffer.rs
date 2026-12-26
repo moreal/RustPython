@@ -175,6 +175,16 @@ impl core::ops::Deref for UnlockedBuf<'_> {
 pub struct ArgMemoryBuffer(PyBuffer);
 
 impl ArgMemoryBuffer {
+    pub(crate) fn from_buffer(buffer: PyBuffer, vm: &VirtualMachine) -> PyResult<Self> {
+        if !buffer.desc.is_contiguous() {
+            Err(vm.new_buffer_error("non-contiguous buffer is not a bytes-like object"))
+        } else if buffer.desc.readonly {
+            Err(vm.new_type_error("buffer is not a read-write bytes-like object"))
+        } else {
+            Ok(Self(buffer))
+        }
+    }
+
     #[must_use]
     pub fn borrow_buf_mut(&self) -> BorrowedValueMut<'_, [u8]> {
         unsafe { self.0.contiguous_mut_unchecked() }
@@ -225,13 +235,7 @@ impl<'a> TryFromBorrowedObject<'a> for ArgMemoryBuffer {
                 exc
             }
         })?;
-        if !buffer.desc.is_contiguous() {
-            Err(vm.new_buffer_error("non-contiguous buffer is not a bytes-like object"))
-        } else if buffer.desc.readonly {
-            Err(vm.new_type_error("buffer is not a read-write bytes-like object"))
-        } else {
-            Ok(Self(buffer))
-        }
+        Self::from_buffer(buffer, vm)
     }
 }
 
