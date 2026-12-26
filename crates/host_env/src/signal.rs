@@ -332,6 +332,50 @@ pub fn sigwait(set: &libc::sigset_t) -> io::Result<i32> {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub struct SignalInfo {
+    pub signo: i32,
+    pub code: i32,
+    pub errno: i32,
+    pub pid: libc::pid_t,
+    pub uid: libc::uid_t,
+    pub status: i32,
+    pub band: libc::c_long,
+}
+
+#[cfg(target_os = "linux")]
+pub fn sigwaitinfo(set: &libc::sigset_t) -> io::Result<SignalInfo> {
+    receive_signal_info(|info| unsafe { libc::sigwaitinfo(set, info) })
+}
+
+#[cfg(target_os = "linux")]
+pub fn sigtimedwait(set: &libc::sigset_t, timeout: core::time::Duration) -> io::Result<SignalInfo> {
+    let timeout = nix::sys::time::TimeSpec::from(timeout);
+    receive_signal_info(|info| unsafe { libc::sigtimedwait(set, info, timeout.as_ref()) })
+}
+
+#[cfg(target_os = "linux")]
+fn receive_signal_info(
+    wait: impl FnOnce(*mut libc::siginfo_t) -> libc::c_int,
+) -> io::Result<SignalInfo> {
+    let mut info = core::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+    wait(info.as_mut_ptr()).check_libc_neg()?;
+    // SAFETY: Every siginfo_t field is a plain integer or pointer, so the bytes
+    // that the kernel leaves zeroed are valid for whichever union member is read.
+    unsafe {
+        let info = info.assume_init();
+        Ok(SignalInfo {
+            signo: info.si_signo,
+            code: info.si_code,
+            errno: info.si_errno,
+            pid: info.si_pid(),
+            uid: info.si_uid(),
+            status: info.si_status(),
+            band: info.si_band(),
+        })
+    }
+}
+
 /// # Safety
 ///
 /// `thread_id` must be the `pthread_t` of a thread whose lifetime has not ended.
