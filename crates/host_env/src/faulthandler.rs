@@ -101,6 +101,7 @@ const USER_SIGNAL_CAPACITY: usize = 64;
 pub struct UserSignal {
     pub fd: i32,
     pub all_threads: bool,
+    pub max_threads: isize,
     pub chain: bool,
 }
 
@@ -110,6 +111,7 @@ struct RegisteredUserSignal {
     enabled: bool,
     fd: i32,
     all_threads: bool,
+    max_threads: isize,
     chain: bool,
     previous: libc::sigaction,
 }
@@ -121,6 +123,7 @@ impl Default for RegisteredUserSignal {
             enabled: false,
             fd: 2,
             all_threads: true,
+            max_threads: 0,
             chain: false,
             previous: unsafe { core::mem::zeroed() },
         }
@@ -143,6 +146,9 @@ mod user_signal_config {
     const ENABLED: u64 = 1 << 32;
     const ALL_THREADS: u64 = 1 << 33;
     const CHAIN: u64 = 1 << 34;
+    const MAX_THREADS_SHIFT: u32 = 35;
+    const LARGEST_MAX_THREADS: i64 = i64::MAX >> MAX_THREADS_SHIFT;
+    const SMALLEST_MAX_THREADS: i64 = i64::MIN >> MAX_THREADS_SHIFT;
     static SLOTS: [AtomicU64; USER_SIGNAL_CAPACITY] =
         [const { AtomicU64::new(0) }; USER_SIGNAL_CAPACITY];
 
@@ -151,12 +157,23 @@ mod user_signal_config {
             | ENABLED
             | if signal.all_threads { ALL_THREADS } else { 0 }
             | if signal.chain { CHAIN } else { 0 }
+            | encode_saturated_max_threads(signal.max_threads)
+    }
+
+    fn encode_saturated_max_threads(max_threads: isize) -> u64 {
+        let saturated = (max_threads as i64).clamp(SMALLEST_MAX_THREADS, LARGEST_MAX_THREADS);
+        (saturated << MAX_THREADS_SHIFT) as u64
+    }
+
+    fn decode_max_threads(value: u64) -> isize {
+        (value as i64 >> MAX_THREADS_SHIFT) as isize
     }
 
     fn decode(value: u64) -> Option<UserSignal> {
         (value & ENABLED != 0).then_some(UserSignal {
             fd: value as u32 as i32,
             all_threads: value & ALL_THREADS != 0,
+            max_threads: decode_max_threads(value),
             chain: value & CHAIN != 0,
         })
     }
@@ -181,11 +198,13 @@ mod user_signal_config {
                         let actual = decode(encode(UserSignal {
                             fd,
                             all_threads,
+                            max_threads: -1,
                             chain,
                         }))
                         .unwrap();
                         assert_eq!(actual.fd, fd);
                         assert_eq!(actual.all_threads, all_threads);
+                        assert_eq!(actual.max_threads, -1);
                         assert_eq!(actual.chain, chain);
                     }
                 }
@@ -203,6 +222,7 @@ mod user_signal_config {
                 Some(UserSignal {
                     fd: 17,
                     all_threads: true,
+                    max_threads: 100,
                     chain: false,
                 }),
             );
@@ -365,6 +385,7 @@ pub fn get_user_signal(signum: usize) -> Option<UserSignal> {
             signal.enabled.then_some(UserSignal {
                 fd: signal.fd,
                 all_threads: signal.all_threads,
+                max_threads: signal.max_threads,
                 chain: signal.chain,
             })
         })
@@ -375,6 +396,7 @@ pub fn register_user_signal(
     signum: libc::c_int,
     fd: i32,
     all_threads: bool,
+    max_threads: isize,
     chain: bool,
     handler: extern "C" fn(libc::c_int),
 ) -> std::io::Result<()> {
@@ -411,6 +433,7 @@ pub fn register_user_signal(
     entry.enabled = true;
     entry.fd = fd;
     entry.all_threads = all_threads;
+    entry.max_threads = max_threads;
     entry.chain = chain;
     #[cfg(target_has_atomic = "64")]
     user_signal_config::store(
@@ -418,6 +441,7 @@ pub fn register_user_signal(
         Some(UserSignal {
             fd,
             all_threads,
+            max_threads,
             chain,
         }),
     );
