@@ -338,6 +338,11 @@ def test_stat_and_utime_argument_conversion():
 test_stat_and_utime_argument_conversion()
 
 
+if sys.platform.startswith("linux"):
+    major, minor = 1, 3
+    assert os.stat(os.devnull).st_rdev == major << 8 | minor
+
+
 class TestWithTempDir:
     def __enter__(self):
         if os.name == "nt":
