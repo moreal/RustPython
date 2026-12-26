@@ -1423,3 +1423,9 @@ if os.name == "posix":
                 assert (exc.errno, exc.filename) == (errno.EBADF, fd)
             else:
                 raise AssertionError((function, "accepted a closed descriptor"))
+
+if hasattr(os, "sched_setaffinity"):
+    usable_cpus = os.sched_getaffinity(0)
+    cpu_beyond_fixed_size_cpu_set = 5000
+    os.sched_setaffinity(0, [*usable_cpus, cpu_beyond_fixed_size_cpu_set])
+    assert os.sched_getaffinity(0) == usable_cpus

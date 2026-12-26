@@ -2277,6 +2277,94 @@ pub fn sched_setparam(pid: i32, param: &libc::sched_param) -> std::io::Result<i3
     }
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug)]
+pub struct CpuSet {
+    words: Vec<libc::c_ulong>,
+}
+
+#[cfg(target_os = "linux")]
+impl Default for CpuSet {
+    fn default() -> Self {
+        Self { words: vec![0] }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl CpuSet {
+    const WORD_BITS: usize = libc::c_ulong::BITS as usize;
+    const MAX_CAPACITY: usize = i32::MAX as usize;
+
+    pub fn insert(&mut self, cpu: usize) {
+        let word_index = cpu / Self::WORD_BITS;
+        if word_index >= self.words.len() {
+            self.words.resize(word_index + 1, 0);
+        }
+        self.words[word_index] |= Self::bit(cpu);
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.capacity()).filter(|&cpu| self.contains(cpu))
+    }
+
+    fn contains(&self, cpu: usize) -> bool {
+        self.words[cpu / Self::WORD_BITS] & Self::bit(cpu) != 0
+    }
+
+    const fn bit(cpu: usize) -> libc::c_ulong {
+        1 << (cpu % Self::WORD_BITS)
+    }
+
+    fn capacity(&self) -> usize {
+        self.words.len() * Self::WORD_BITS
+    }
+
+    fn size_in_bytes(&self) -> usize {
+        size_of_val(self.words.as_slice())
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn sched_getaffinity(pid: libc::pid_t) -> std::io::Result<CpuSet> {
+    let mut cpus = CpuSet::default();
+    loop {
+        let ret = unsafe {
+            libc::sched_getaffinity(pid, cpus.size_in_bytes(), cpus.words.as_mut_ptr().cast())
+        };
+        if ret == 0 {
+            return Ok(cpus);
+        }
+        let err = std::io::Error::last_os_error();
+        let set_is_too_small = err.raw_os_error() == Some(libc::EINVAL);
+        if !set_is_too_small || cpus.capacity() > CpuSet::MAX_CAPACITY / 2 {
+            return Err(err);
+        }
+        cpus.words.resize(cpus.words.len() * 2, 0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn sched_setaffinity(pid: libc::pid_t, cpus: &CpuSet) -> std::io::Result<()> {
+    let ret =
+        unsafe { libc::sched_setaffinity(pid, cpus.size_in_bytes(), cpus.words.as_ptr().cast()) };
+    if ret == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn sched_rr_get_interval(pid: libc::pid_t) -> std::io::Result<libc::timespec> {
+    let mut interval = core::mem::MaybeUninit::uninit();
+    let ret = unsafe { libc::sched_rr_get_interval(pid, interval.as_mut_ptr()) };
+    if ret == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(unsafe { interval.assume_init() })
+    }
+}
+
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn exec_replace<T: AsRef<CStr>>(
     exec_list: &[T],

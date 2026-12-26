@@ -3244,6 +3244,8 @@ mod posix_sched {
         convert::{IntoPyException, ToPyObject},
         types::{Constructor, PyStructSequence},
     };
+    #[cfg(target_os = "linux")]
+    use crate::{builtins::PySet, function::ArgIterable};
 
     #[derive(FromArgs)]
     struct SchedParamArgs {
@@ -3358,5 +3360,58 @@ mod posix_sched {
         let libc_sched_param = convert_sched_param(&args.param, vm)?;
         rustpython_host_env::posix::sched_setparam(args.pid, &libc_sched_param)
             .map_err(|err| err.into_pyexception(vm))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[pyfunction]
+    fn sched_rr_get_interval(pid: libc::pid_t, vm: &VirtualMachine) -> PyResult<f64> {
+        let interval = rustpython_host_env::posix::sched_rr_get_interval(pid)
+            .map_err(|err| err.into_pyexception(vm))?;
+        Ok(interval.tv_sec as f64 + 1e-9 * interval.tv_nsec as f64)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[pyfunction]
+    fn sched_getaffinity(pid: libc::pid_t, vm: &VirtualMachine) -> PyResult<PySet> {
+        let cpus = rustpython_host_env::posix::sched_getaffinity(pid)
+            .map_err(|err| err.into_pyexception(vm))?;
+        let affinity = PySet::default();
+        for cpu in cpus.iter() {
+            affinity.add(cpu.to_pyobject(vm), vm)?;
+        }
+        Ok(affinity)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[pyfunction]
+    fn sched_setaffinity(pid: libc::pid_t, mask: ArgIterable, vm: &VirtualMachine) -> PyResult<()> {
+        let mut cpus = rustpython_host_env::posix::CpuSet::default();
+        for item in mask.iter(vm)? {
+            let item = item?;
+            cpus.insert(cpu_number(&item, vm)?);
+        }
+        rustpython_host_env::posix::sched_setaffinity(pid, &cpus)
+            .map_err(|err| err.into_pyexception(vm))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn cpu_number(item: &PyObject, vm: &VirtualMachine) -> PyResult<usize> {
+        const MAX_CPU_NUMBER: libc::c_long = i32::MAX as libc::c_long - 1;
+
+        let Some(index) = item.try_index_opt(vm) else {
+            let item_type = item.class().as_object().repr(vm)?;
+            return Err(vm.new_type_error(format!(
+                "expected an iterator of ints, but iterator yielded {item_type}"
+            )));
+        };
+        let cpu = libc::c_long::try_from(index?.as_bigint())
+            .map_err(|_| vm.new_overflow_error("Python int too large to convert to C long"))?;
+        if cpu < 0 {
+            return Err(vm.new_value_error("negative CPU number"));
+        }
+        if cpu > MAX_CPU_NUMBER {
+            return Err(vm.new_overflow_error("CPU number too large"));
+        }
+        Ok(cpu as usize)
     }
 }
