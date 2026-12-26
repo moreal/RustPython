@@ -119,6 +119,23 @@ pub fn from_seconds_object(object: &PyObject, round: Round, vm: &VirtualMachine)
     from_object(object, SEC_TO_NS, round, vm)
 }
 
+#[cfg(all(feature = "host_env", target_os = "linux"))]
+pub(crate) fn from_seconds_double(
+    seconds: f64,
+    round: Round,
+    vm: &VirtualMachine,
+) -> PyResult<i64> {
+    from_double(seconds, SEC_TO_NS, round, vm)
+}
+
+#[cfg(all(feature = "host_env", target_os = "linux"))]
+pub(crate) fn from_timespec(seconds: i64, nanoseconds: i64, vm: &VirtualMachine) -> PyResult<i64> {
+    seconds
+        .checked_mul(SEC_TO_NS)
+        .and_then(|total| total.checked_add(nanoseconds))
+        .ok_or_else(|| vm.new_overflow_error(PYTIME_OVERFLOW))
+}
+
 pub fn from_milliseconds_object(
     object: &PyObject,
     round: Round,
@@ -135,14 +152,18 @@ fn from_object(object: &PyObject, scale: i64, round: Round, vm: &VirtualMachine)
             .checked_mul(scale)
             .ok_or_else(|| vm.new_overflow_error(PYTIME_OVERFLOW))
     } else {
-        let nanoseconds = round.round(float_seconds(object, vm)? * scale as f64);
-        let minimum = i64::MIN as f64;
-        // The maximum rounds up to 2**63 as a double, so use an exclusive bound.
-        if !(minimum..-minimum).contains(&nanoseconds) {
-            return Err(vm.new_overflow_error(PYTIME_OVERFLOW));
-        }
-        Ok(nanoseconds as i64)
+        from_double(float_seconds(object, vm)?, scale, round, vm)
     }
+}
+
+fn from_double(value: f64, scale: i64, round: Round, vm: &VirtualMachine) -> PyResult<i64> {
+    let nanoseconds = round.round(value * scale as f64);
+    let minimum = i64::MIN as f64;
+    // The maximum rounds up to 2**63 as a double, so use an exclusive bound.
+    if !(minimum..-minimum).contains(&nanoseconds) {
+        return Err(vm.new_overflow_error(PYTIME_OVERFLOW));
+    }
+    Ok(nanoseconds as i64)
 }
 
 /// Check the platform wait limit after the caller has handled negative values

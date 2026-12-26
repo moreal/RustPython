@@ -39,10 +39,14 @@ pub mod module {
         target_os = "openbsd"
     ))]
     use crate::{builtins::PyUtf8StrRef, utils::ToCString};
+    #[cfg(target_os = "linux")]
+    use crate::{function::ArgIntoFloat, stdlib::time::pytime};
     use alloc::ffi::CString;
     use core::ffi::CStr;
     use rustpython_host_env::os::{AT_FDCWD, ffi::OsStringExt};
     use rustpython_host_env::posix as host_posix;
+    #[cfg(target_os = "linux")]
+    use std::os::fd::AsFd;
     use std::{
         fs, io,
         os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd},
@@ -2279,6 +2283,132 @@ pub mod module {
         vm: &VirtualMachine,
     ) -> PyResult<OwnedFd> {
         rustpython_host_env::posix::pidfd_open(pid, flags).map_err(|err| err.into_pyexception(vm))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[derive(FromArgs)]
+    struct TimerfdCreateArgs {
+        #[pyarg(positional)]
+        clockid: ArgCInt,
+        #[pyarg(named, default = ArgCInt::from(0), py_default = "0")]
+        flags: ArgCInt,
+    }
+
+    #[cfg(target_os = "linux")]
+    #[pyfunction]
+    fn timerfd_create(args: TimerfdCreateArgs, vm: &VirtualMachine) -> PyResult<OwnedFd> {
+        let non_inheritable_flags = args.flags.into_primitive() | TFD_CLOEXEC;
+        host_posix::timerfd_create(args.clockid.into_primitive(), non_inheritable_flags)
+            .map_err(|err| err.into_pyexception(vm))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[derive(FromArgs)]
+    struct TimerfdSettimeArgs {
+        #[pyarg(positional)]
+        fd: Fildes,
+        #[pyarg(named, default = ArgCInt::from(0), py_default = "0")]
+        flags: ArgCInt,
+        #[pyarg(named, default, py_default = "0.0")]
+        initial: ArgIntoFloat,
+        #[pyarg(named, default, py_default = "0.0")]
+        interval: ArgIntoFloat,
+    }
+
+    #[cfg(target_os = "linux")]
+    #[pyfunction]
+    fn timerfd_settime(args: TimerfdSettimeArgs, vm: &VirtualMachine) -> PyResult<(f64, f64)> {
+        let initial =
+            pytime::from_seconds_double(args.initial.into_float(), pytime::Round::Floor, vm)?;
+        let interval =
+            pytime::from_seconds_double(args.interval.into_float(), pytime::Round::Floor, vm)?;
+        let previous = set_timerfd(args.fd, args.flags, initial, interval, vm)?;
+        Ok(itimerspec_to_seconds(&previous))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[derive(FromArgs)]
+    struct TimerfdSettimeNsArgs {
+        #[pyarg(positional)]
+        fd: Fildes,
+        #[pyarg(named, default = ArgCInt::from(0), py_default = "0")]
+        flags: ArgCInt,
+        #[pyarg(named, default)]
+        initial: i64,
+        #[pyarg(named, default)]
+        interval: i64,
+    }
+
+    #[cfg(target_os = "linux")]
+    #[pyfunction]
+    fn timerfd_settime_ns(args: TimerfdSettimeNsArgs, vm: &VirtualMachine) -> PyResult<(i64, i64)> {
+        let previous = set_timerfd(args.fd, args.flags, args.initial, args.interval, vm)?;
+        itimerspec_to_nanoseconds(&previous, vm)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[pyfunction]
+    fn timerfd_gettime(fd: Fildes, vm: &VirtualMachine) -> PyResult<(f64, f64)> {
+        let current =
+            host_posix::timerfd_gettime(fd.as_fd()).map_err(|err| err.into_pyexception(vm))?;
+        Ok(itimerspec_to_seconds(&current))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[pyfunction]
+    fn timerfd_gettime_ns(fd: Fildes, vm: &VirtualMachine) -> PyResult<(i64, i64)> {
+        let current =
+            host_posix::timerfd_gettime(fd.as_fd()).map_err(|err| err.into_pyexception(vm))?;
+        itimerspec_to_nanoseconds(&current, vm)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_timerfd(
+        fd: Fildes,
+        flags: ArgCInt,
+        initial_ns: i64,
+        interval_ns: i64,
+        vm: &VirtualMachine,
+    ) -> PyResult<libc::itimerspec> {
+        let new = libc::itimerspec {
+            it_value: nanoseconds_to_timespec(initial_ns, "invalid initial value", vm)?,
+            it_interval: nanoseconds_to_timespec(interval_ns, "invalid interval value", vm)?,
+        };
+        host_posix::timerfd_settime(fd.as_fd(), flags.into_primitive(), &new)
+            .map_err(|err| err.into_pyexception(vm))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn nanoseconds_to_timespec(
+        nanoseconds: i64,
+        out_of_range_message: &'static str,
+        vm: &VirtualMachine,
+    ) -> PyResult<libc::timespec> {
+        let (tv_sec, tv_nsec) = pytime::as_timespec(nanoseconds, false, vm)
+            .map_err(|_| vm.new_value_error(out_of_range_message))?;
+        Ok(libc::timespec {
+            tv_sec: tv_sec as _,
+            tv_nsec: tv_nsec as _,
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn itimerspec_to_seconds(spec: &libc::itimerspec) -> (f64, f64) {
+        let seconds = |time: &libc::timespec| time.tv_sec as f64 + time.tv_nsec as f64 * 1e-9;
+        (seconds(&spec.it_value), seconds(&spec.it_interval))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn itimerspec_to_nanoseconds(
+        spec: &libc::itimerspec,
+        vm: &VirtualMachine,
+    ) -> PyResult<(i64, i64)> {
+        let nanoseconds =
+            |time: &libc::timespec| pytime::from_timespec(time.tv_sec as _, time.tv_nsec as _, vm);
+        Ok((
+            nanoseconds(&spec.it_value)?,
+            nanoseconds(&spec.it_interval)?,
+        ))
     }
 
     #[pyfunction]

@@ -1952,6 +1952,42 @@ pub fn pidfd_open(pid: libc::pid_t, flags: u32) -> std::io::Result<OwnedFd> {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub fn timerfd_create(clock_id: libc::clockid_t, flags: libc::c_int) -> std::io::Result<OwnedFd> {
+    let fd = unsafe { libc::timerfd_create(clock_id, flags) };
+    if fd == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn timerfd_settime(
+    fd: BorrowedFd<'_>,
+    flags: libc::c_int,
+    new: &libc::itimerspec,
+) -> std::io::Result<libc::itimerspec> {
+    let mut old = core::mem::MaybeUninit::<libc::itimerspec>::uninit();
+    let ret = unsafe { libc::timerfd_settime(fd.as_raw_fd(), flags, new, old.as_mut_ptr()) };
+    if ret == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(unsafe { old.assume_init() })
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn timerfd_gettime(fd: BorrowedFd<'_>) -> std::io::Result<libc::itimerspec> {
+    let mut current = core::mem::MaybeUninit::<libc::itimerspec>::uninit();
+    let ret = unsafe { libc::timerfd_gettime(fd.as_raw_fd(), current.as_mut_ptr()) };
+    if ret == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(unsafe { current.assume_init() })
+    }
+}
+
 #[cfg(any(
     target_os = "android",
     target_os = "freebsd",

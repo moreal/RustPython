@@ -123,6 +123,7 @@ ISPOINTER
 isoctal
 iteminfo
 Itertool
+itimerspec
 iused
 keeped
 kwnames
@@ -272,6 +273,7 @@ templatelib
 testconsole
 threadstate
 ticketer
+timerfd
 timespec
 timeval
 tmptype
