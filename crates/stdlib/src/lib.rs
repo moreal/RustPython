@@ -32,9 +32,8 @@ mod blake2;
 mod hashlib;
 mod md5;
 mod sha1;
-mod sha256;
+mod sha2;
 mod sha3;
-mod sha512;
 
 mod json;
 
@@ -263,9 +262,8 @@ pub fn stdlib_module_defs(ctx: &Context) -> Vec<&'static builtins::PyModuleDef> 
         #[cfg(all(feature = "host_env", any(unix, windows, target_os = "wasi")))]
         select::module_def(ctx),
         sha1::module_def(ctx),
-        sha256::module_def(ctx),
+        sha2::module_def(ctx),
         sha3::module_def(ctx),
-        sha512::module_def(ctx),
         #[cfg(all(
             feature = "host_env",
             not(any(all(target_arch = "wasm32", target_os = "unknown"), target_os = "wasi"))
