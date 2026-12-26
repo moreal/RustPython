@@ -431,3 +431,21 @@ def check_signal_integer_conversion():
 
 if sys.platform.startswith("linux"):
     check_signal_integer_conversion()
+
+
+def check_sigset_conversion():
+    import warnings
+
+    signals_reserved_by_libc = set(range(1, signal.NSIG)) - signal.valid_signals()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        signal.pthread_sigmask(signal.SIG_BLOCK, signals_reserved_by_libc)
+    assert [warning.category for warning in caught] == [RuntimeWarning] * len(
+        signals_reserved_by_libc
+    )
+
+    assert_raises(TypeError, signal.pthread_sigmask, signal.SIG_BLOCK, ["SIGINT"])
+
+
+if sys.platform == "linux":
+    check_sigset_conversion()

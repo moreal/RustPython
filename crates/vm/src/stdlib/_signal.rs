@@ -24,7 +24,9 @@ pub(crate) mod _signal {
     cfg_select! {
         unix => {
             use crate::{
+                TryFromObject,
                 builtins::{PyBaseExceptionRef, PyTypeRef},
+                function::{ArgIndex, ArgIterable},
                 stdlib::time::pytime::{self, Round},
             };
             use rustpython_host_env::signal::itimerval_to_tuple;
@@ -614,43 +616,76 @@ pub(crate) mod _signal {
     }
 
     #[cfg(unix)]
-    #[pyfunction]
-    fn pthread_sigmask(
-        how: i32,
-        mask: crate::function::ArgIterable,
-        vm: &VirtualMachine,
-    ) -> PyResult {
-        // Initialize sigset
-        let mut sigset = host_signal::sigemptyset().map_err(|e| e.into_pyexception(vm))?;
+    struct SigSet(libc::sigset_t);
 
-        // Add signals to the set
-        for sig in mask.iter(vm)? {
-            let sig = sig?;
-            // Convert to i32
-            // - handling overflow by returning ValueError
-            // - validate signal number is in range [1, NSIG)
-            let signum = sig
-                .try_to_value::<i32>(vm)
-                .ok()
-                .filter(|v| SignalNum::VALID_RANGE.contains(v))
-                .ok_or_else(|| {
-                    vm.new_value_error(format!(
-                        "signal number out of range [1, {}]",
-                        SignalNum::VALID_RANGE.end - 1
-                    ))
-                })?;
-
-            host_signal::sigaddset(&mut sigset, signum).map_err(|e| e.into_pyexception(vm))?;
+    #[cfg(unix)]
+    impl TryFromObject for SigSet {
+        fn try_from_object(vm: &VirtualMachine, obj: PyObjectRef) -> PyResult<Self> {
+            let mut sigset = host_signal::sigemptyset().map_err(|e| e.into_pyexception(vm))?;
+            for index in ArgIterable::<ArgIndex>::try_from_object(vm, obj)?.iter(vm)? {
+                let index = index?.into_int_ref();
+                let signum = i32::try_from(index.as_bigint())
+                    .ok()
+                    .filter(|signum| SignalNum::VALID_RANGE.contains(signum))
+                    .ok_or_else(|| {
+                        vm.new_value_error(format!(
+                            "signal number {} out of range [1; {}]",
+                            libc::c_long::try_from(index.as_bigint()).unwrap_or(-1),
+                            SignalNum::VALID_RANGE.end - 1
+                        ))
+                    })?;
+                if let Err(err) = host_signal::sigaddset(&mut sigset, signum) {
+                    if err.raw_os_error() != Some(libc::EINVAL) {
+                        return Err(err.into_pyexception(vm));
+                    }
+                    let message =
+                        format!("invalid signal number {signum}, please use valid_signals()");
+                    let category = vm.ctx.exceptions.runtime_warning.to_owned();
+                    crate::warn::warn(vm.new_pyobj(message), Some(category), 1, None, vm)?;
+                }
+            }
+            Ok(Self(sigset))
         }
+    }
 
+    #[cfg(unix)]
+    #[pyfunction]
+    fn pthread_sigmask(how: i32, mask: SigSet, vm: &VirtualMachine) -> PyResult {
         let old_mask =
-            host_signal::pthread_sigmask(how, &sigset).map_err(|e| e.into_pyexception(vm))?;
+            host_signal::pthread_sigmask(how, &mask.0).map_err(|e| e.into_pyexception(vm))?;
 
         // Check for pending signals
         signal::check_signals(vm)?;
 
         // Convert old mask to Python set
         sigset_to_pyset(old_mask, vm)
+    }
+
+    #[cfg(unix)]
+    #[pyfunction]
+    fn sigpending(vm: &VirtualMachine) -> PyResult {
+        let pending = host_signal::sigpending().map_err(|e| e.into_pyexception(vm))?;
+        sigset_to_pyset(pending, vm)
+    }
+
+    #[cfg(unix)]
+    #[pyfunction]
+    fn sigwait(sigset: SigSet, vm: &VirtualMachine) -> PyResult<i32> {
+        vm.allow_threads(|| host_signal::sigwait(&sigset.0))
+            .map_err(|e| e.into_pyexception(vm))
+    }
+
+    #[cfg(unix)]
+    #[pyfunction]
+    fn pthread_kill(thread_id: ArgIndex, signalnum: ArgCInt, vm: &VirtualMachine) -> PyResult<()> {
+        let thread_id =
+            thread_id.as_unsigned_bitfield::<{ libc::c_ulong::BITS }>(vm)? as libc::c_ulong;
+        let signalnum = signalnum.into_primitive();
+        vm.audit("signal.pthread_kill", || (thread_id, signalnum))?;
+
+        unsafe { host_signal::pthread_kill(thread_id, signalnum) }
+            .map_err(|e| e.into_pyexception(vm))?;
+        signal::check_signals(vm)
     }
 
     #[cfg(any(unix, windows, target_os = "wasi"))]
