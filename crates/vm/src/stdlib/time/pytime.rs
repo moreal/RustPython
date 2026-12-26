@@ -119,7 +119,7 @@ pub fn from_seconds_object(object: &PyObject, round: Round, vm: &VirtualMachine)
     from_object(object, SEC_TO_NS, round, vm)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "host_env", target_os = "linux"))]
 pub(crate) fn from_seconds_double(
     seconds: f64,
     round: Round,
@@ -128,7 +128,7 @@ pub(crate) fn from_seconds_double(
     from_double(seconds, SEC_TO_NS, round, vm)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "host_env", target_os = "linux"))]
 pub(crate) fn from_timespec(seconds: i64, nanoseconds: i64, vm: &VirtualMachine) -> PyResult<i64> {
     seconds
         .checked_mul(SEC_TO_NS)
