@@ -421,7 +421,15 @@ pub fn process_id() -> u32 {
     std::process::id()
 }
 
-#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
+#[cfg(target_os = "linux")]
+pub fn cpu_count() -> usize {
+    crate::posix::sysconf(libc::_SC_NPROCESSORS_ONLN).map_or(1, |online| online.max(1) as usize)
+}
+
+#[cfg(all(
+    not(target_os = "linux"),
+    any(not(target_arch = "wasm32"), target_os = "wasi")
+))]
 pub fn cpu_count() -> usize {
     num_cpus::get()
 }

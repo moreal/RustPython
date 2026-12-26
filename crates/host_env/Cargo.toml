@@ -54,7 +54,7 @@ nix = { workspace = true }
 [target.'cfg(any(unix, target_os = "macos", target_os = "redox", target_os = "wasi"))'.dependencies]
 rustix = { workspace = true }
 
-[target.'cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))'.dependencies]
+[target.'cfg(all(not(target_os = "linux"), any(not(target_arch = "wasm32"), target_os = "wasi")))'.dependencies]
 num_cpus = { workspace = true }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android", target_os = "windows", target_arch = "wasm32", target_os = "redox")))'.dependencies]
