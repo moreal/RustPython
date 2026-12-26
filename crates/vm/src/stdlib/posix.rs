@@ -21,12 +21,16 @@ mod xattr;
 ))]
 pub mod module {
     use crate::{
-        AsObject, Py, PyObjectRef, PyResult, VirtualMachine,
+        AsObject, Py, PyObject, PyObjectRef, PyResult, VirtualMachine,
         builtins::{PyBytesRef, PyDictRef, PyListRef, PyModule, PyStr, PyTuple, PyTupleRef},
-        convert::{IntoPyException, ToPyObject, TryFromObject},
+        convert::{IntoPyException, ToPyObject, TryFromBorrowedObject, TryFromObject},
         exceptions::{OSErrorBuilder, ToOSErrorBuilder},
-        function::{ArgBytesLike, ArgCInt, ArgIntoBool, ArgMapping, Either, OptionalArg, PySsize},
+        function::{
+            ArgBytesLike, ArgCInt, ArgIntoBool, ArgMapping, ArgMemoryBuffer, Either, OptionalArg,
+            PySsize,
+        },
         ospath::{OsPath, OsPathOrFd, PathConverter},
+        protocol::{BufferFlags, PyBuffer},
         stdlib::_io::Fildes,
         stdlib::os::{
             _os, AccessArgs, DirFd, SupportFunc, SymlinkArgs, fs_metadata, warn_if_bool_fd,
@@ -1268,6 +1272,113 @@ pub mod module {
     fn set_blocking(fd: ArgCInt, blocking: ArgIntoBool, vm: &VirtualMachine) -> PyResult<()> {
         rustpython_host_env::fcntl::set_blocking_raw(fd.into_primitive(), blocking.into_bool())
             .map_err(|err| err.into_pyexception(vm))
+    }
+
+    fn collect_buffers<T>(
+        buffers: &PyObject,
+        function_name: &str,
+        acquire: impl Fn(&PyObject) -> PyResult<T>,
+        vm: &VirtualMachine,
+    ) -> PyResult<Vec<T>> {
+        let sequence = buffers.try_sequence(vm).map_err(|_| {
+            vm.new_type_error(format!("{function_name}() arg 2 must be a sequence"))
+        })?;
+        let count = sequence.length(vm)?;
+        (0..count)
+            .map(|index| acquire(&*sequence.get_item(index as isize, vm)?))
+            .collect()
+    }
+
+    fn total_len_within_ssize(buffers: &[ArgMemoryBuffer]) -> io::Result<usize> {
+        buffers
+            .iter()
+            .try_fold(0_isize, |total, buffer| {
+                total.checked_add_unsigned(buffer.len())
+            })
+            .map(isize::cast_unsigned)
+            .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))
+    }
+
+    fn split_by_lengths<'a>(
+        mut bytes: &'a mut [u8],
+        buffers: &[ArgMemoryBuffer],
+    ) -> Vec<io::IoSliceMut<'a>> {
+        buffers
+            .iter()
+            .map_while(|buffer| bytes.split_off_mut(..buffer.len()))
+            .map(io::IoSliceMut::new)
+            .collect()
+    }
+
+    fn copy_across_buffers(mut bytes: &[u8], buffers: &[ArgMemoryBuffer]) {
+        for buffer in buffers {
+            let (chunk, rest) = bytes.split_at(bytes.len().min(buffer.len()));
+            buffer.borrow_buf_mut()[..chunk.len()].copy_from_slice(chunk);
+            bytes = rest;
+        }
+    }
+
+    fn read_into_buffers(
+        buffers: &PyObject,
+        function_name: &str,
+        read: impl Fn(&mut [io::IoSliceMut<'_>]) -> io::Result<usize>,
+        vm: &VirtualMachine,
+    ) -> PyResult<usize> {
+        let acquire = |item: &PyObject| {
+            let buffer = PyBuffer::from_object(vm, item, BufferFlags::WRITABLE)?;
+            ArgMemoryBuffer::from_buffer(buffer, vm)
+        };
+        let buffers = collect_buffers(buffers, function_name, acquire, vm)?;
+        let capacity = total_len_within_ssize(&buffers).map_err(|err| err.into_pyexception(vm))?;
+        let mut scratch = vm.new_zeroed_bytes(capacity)?;
+        let mut slices = split_by_lengths(&mut scratch, &buffers);
+        loop {
+            match vm.allow_threads(|| read(&mut slices)) {
+                Ok(n) => {
+                    copy_across_buffers(&scratch[..n], &buffers);
+                    return Ok(n);
+                }
+                Err(err) if err.raw_os_error() == Some(libc::EINTR) => vm.check_signals()?,
+                Err(err) => return Err(err.into_pyexception(vm)),
+            }
+        }
+    }
+
+    fn write_from_buffers(
+        buffers: &PyObject,
+        function_name: &str,
+        write: impl Fn(&[io::IoSlice<'_>]) -> io::Result<usize>,
+        vm: &VirtualMachine,
+    ) -> PyResult<usize> {
+        let acquire = |item: &PyObject| ArgBytesLike::try_from_borrowed_object(vm, item);
+        let buffers = collect_buffers(buffers, function_name, acquire, vm)?;
+        let unlocked = buffers
+            .iter()
+            .map(|buffer| buffer.borrow_buf_unlocked(vm))
+            .collect::<PyResult<Vec<_>>>()?;
+        let slices = unlocked
+            .iter()
+            .map(|bytes| io::IoSlice::new(bytes))
+            .collect::<Vec<_>>();
+        loop {
+            match vm.allow_threads(|| write(&slices)) {
+                Ok(n) => return Ok(n),
+                Err(err) if err.raw_os_error() == Some(libc::EINTR) => vm.check_signals()?,
+                Err(err) => return Err(err.into_pyexception(vm)),
+            }
+        }
+    }
+
+    #[pyfunction]
+    fn readv(fd: ArgCInt, buffers: PyObjectRef, vm: &VirtualMachine) -> PyResult<usize> {
+        let read = |slices: &mut [io::IoSliceMut<'_>]| host_posix::readv(fd.value, slices);
+        read_into_buffers(&buffers, "readv", read, vm)
+    }
+
+    #[pyfunction]
+    fn writev(fd: ArgCInt, buffers: PyObjectRef, vm: &VirtualMachine) -> PyResult<usize> {
+        let write = |slices: &[io::IoSlice<'_>]| host_posix::writev(fd.value, slices);
+        write_from_buffers(&buffers, "writev", write, vm)
     }
 
     #[pyfunction]

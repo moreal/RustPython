@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 use core::ffi::CStr;
 use core::ptr::NonNull;
 use std::ffi::{OsStr, OsString};
+use std::io::{IoSlice, IoSliceMut};
 use std::os::fd::FromRawFd;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
 use std::path::Path;
@@ -730,6 +731,30 @@ pub fn write_fd_raw(fd: i32, buf: &[u8]) -> std::io::Result<usize> {
     nix::errno::Errno::result(ret)
         .map(|n| n as usize)
         .map_err(std::io::Error::from)
+}
+
+fn iovec_count(buffer_count: usize) -> std::io::Result<libc::c_int> {
+    libc::c_int::try_from(buffer_count).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))
+}
+
+pub fn readv(fd: i32, buffers: &mut [IoSliceMut<'_>]) -> std::io::Result<usize> {
+    let count = iovec_count(buffers.len())?;
+    let ret = unsafe { libc::readv(fd, buffers.as_ptr().cast(), count) };
+    if ret == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(ret as usize)
+    }
+}
+
+pub fn writev(fd: i32, buffers: &[IoSlice<'_>]) -> std::io::Result<usize> {
+    let count = iovec_count(buffers.len())?;
+    let ret = unsafe { libc::writev(fd, buffers.as_ptr().cast(), count) };
+    if ret == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(ret as usize)
+    }
 }
 
 pub fn pread(fd: i32, buf: &mut [u8], offset: libc::off_t) -> std::io::Result<usize> {
