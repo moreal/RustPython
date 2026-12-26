@@ -1486,6 +1486,10 @@ pub(super) mod _os {
         #[pyarg(any, default)]
         #[pystruct_sequence(skip)]
         pub st_blocks: u64,
+        #[cfg(not(windows))]
+        #[pyarg(any, default)]
+        #[pystruct_sequence(skip)]
+        pub st_rdev: i128,
         #[cfg(windows)]
         #[pyarg(any, default)]
         #[pystruct_sequence(skip)]
@@ -1563,6 +1567,8 @@ pub(super) mod _os {
                 st_blksize,
                 #[cfg(not(windows))]
                 st_blocks,
+                #[cfg(not(windows))]
+                st_rdev: stat.st_rdev.into(),
                 #[cfg(windows)]
                 st_reparse_tag,
                 #[cfg(windows)]
