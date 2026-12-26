@@ -321,9 +321,9 @@ pub(crate) mod _hashlib {
     }
 
     #[derive(FromArgs)]
-    struct HmacUpdateArgs {
+    pub(crate) struct HmacUpdateArgs {
         #[pyarg(any)]
-        msg: ArgBytesLike,
+        pub(crate) msg: ArgBytesLike,
     }
 
     #[derive(FromArgs)]
@@ -556,7 +556,7 @@ pub(crate) mod _hashlib {
 
     const _: () = assert!(align_of::<RawHmacState>() >= backend::HMAC_STATE_STORAGE_ALIGN);
 
-    struct HmacCtx {
+    pub(crate) struct HmacCtx {
         raw: Box<RawHmacState>,
     }
 
@@ -565,7 +565,7 @@ pub(crate) mod _hashlib {
     unsafe impl Sync for HmacCtx {}
 
     impl HmacCtx {
-        fn new(name: &str, key: &[u8]) -> Option<Self> {
+        pub(crate) fn new(name: &str, key: &[u8]) -> Option<Self> {
             let mut raw = Box::new(RawHmacState {
                 words: [MaybeUninit::uninit(); backend::HMAC_STATE_STORAGE_WORDS],
             });
@@ -584,17 +584,17 @@ pub(crate) mod _hashlib {
             self.raw.words.as_ptr().cast_mut().cast()
         }
 
-        fn update(&self, data: &[u8]) {
+        pub(crate) fn update(&self, data: &[u8]) {
             unsafe {
                 backend::hmac_state_update(self.ptr(), backend::HMAC_STATE_STORAGE_WORDS, data);
             }
         }
 
-        fn digest(&self) -> Vec<u8> {
+        pub(crate) fn digest(&self) -> Vec<u8> {
             unsafe { backend::hmac_state_digest(self.ptr(), backend::HMAC_STATE_STORAGE_WORDS) }
         }
 
-        fn copy(&self) -> Self {
+        pub(crate) fn copy(&self) -> Self {
             let mut dst = Box::new(RawHmacState {
                 words: [MaybeUninit::uninit(); backend::HMAC_STATE_STORAGE_WORDS],
             });

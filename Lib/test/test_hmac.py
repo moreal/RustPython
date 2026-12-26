@@ -805,6 +805,7 @@ class OpenSSLRFCTestCase(OpenSSLAssertersMixin,
     """
 
 
+@unittest.expectedFailure  # TODO: RUSTPYTHON; _hmac has no per-algorithm compute_* functions
 class BuiltinRFCTestCase(BuiltinAssertersMixin,
                          NamedHashFunctionsTrait,
                          RFCTestCaseMixin,
@@ -1593,6 +1594,7 @@ class PyMiscellaneousTests(unittest.TestCase):
                     slow.assert_called_once()
 
 
+@unittest.expectedFailure  # TODO: RUSTPYTHON; _hmac has no per-algorithm compute_* functions
 class BuiltinMiscellaneousTests(BuiltinModuleMixin, unittest.TestCase):
     """HMAC-BLAKE2 is not standardized as BLAKE2 is a keyed hash function.
 
