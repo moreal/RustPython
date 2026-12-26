@@ -3,6 +3,8 @@ pub(crate) use decl::module_def;
 #[allow(static_mut_refs)] // TODO: group code only with static mut refs
 #[pymodule(name = "faulthandler")]
 mod decl {
+    #[cfg(all(unix, feature = "threading"))]
+    use crate::vm::vm::thread::try_with_thread_registry_in_signal_handler;
     use crate::vm::{
         AsObject, PyObjectRef, PyResult, VirtualMachine,
         builtins::PyInt,
@@ -11,6 +13,8 @@ mod decl {
         vm::thread::allow_threads,
     };
     use alloc::sync::Arc;
+    #[cfg(any(unix, windows))]
+    use core::ops::ControlFlow;
     use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
     use core::time::Duration;
     use num_traits::ToPrimitive;
@@ -21,6 +25,8 @@ mod decl {
     use rustpython_host_env::os::{get_errno, set_errno};
     #[cfg(unix)]
     use rustpython_host_env::posix::getpid;
+    #[cfg(all(any(unix, windows), feature = "threading"))]
+    use std::collections::HashMap;
     use std::thread;
 
     /// fatal_error state
@@ -220,25 +226,32 @@ mod decl {
         puts(fd, "\n");
     }
 
-    // faulthandler_dump_traceback (signal-safe, for fatal errors)
     #[cfg(any(unix, windows))]
-    fn faulthandler_dump_traceback(fd: i32, all_threads: bool) {
+    fn unless_already_dumping(dump: impl FnOnce()) {
         static REENTRANT: AtomicBool = AtomicBool::new(false);
 
         if REENTRANT.swap(true, Ordering::SeqCst) {
             return;
         }
 
-        // Write thread header
-        if all_threads {
-            write_thread_id(fd, current_thread_id(), true);
-        } else {
-            puts(fd, "Stack (most recent call first):\n");
-        }
-
-        dump_live_frames(fd);
+        dump();
 
         REENTRANT.store(false, Ordering::SeqCst);
+    }
+
+    // faulthandler_dump_traceback (signal-safe, for fatal errors)
+    #[cfg(any(unix, windows))]
+    fn faulthandler_dump_traceback(fd: i32, all_threads: bool) {
+        unless_already_dumping(|| {
+            // Write thread header
+            if all_threads {
+                write_thread_id(fd, current_thread_id(), true);
+            } else {
+                puts(fd, "Stack (most recent call first):\n");
+            }
+
+            dump_live_frames(fd);
+        });
     }
 
     /// MAX_STRING_LENGTH in traceback.c
@@ -330,87 +343,131 @@ mod decl {
         vm.check_signals()
     }
 
+    #[cfg(all(any(unix, windows), feature = "threading"))]
+    fn dump_slot_frames(fd: i32, slot: &ThreadFrameSlot) {
+        let iframe_ptr = slot.top_iframe.load(Ordering::Relaxed)
+            as *const rustpython_vm::frame::InterpreterFrame;
+        if iframe_ptr.is_null() {
+            puts(fd, "  <no Python frame>\n");
+        } else {
+            let mut cur = iframe_ptr;
+            let mut depth = 0;
+            while !cur.is_null() && depth < 100 {
+                let iframe = unsafe { &*cur };
+                dump_iframe(fd, iframe);
+                depth += 1;
+                cur = iframe.previous();
+            }
+            if depth >= 100 && !cur.is_null() {
+                puts(fd, "  ...\n");
+            }
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    struct ThreadDump {
+        fd: i32,
+        max_threads: isize,
+        dumped_threads: isize,
+    }
+
+    #[cfg(any(unix, windows))]
+    impl ThreadDump {
+        fn new(fd: i32, max_threads: isize) -> Self {
+            Self {
+                fd,
+                max_threads: if max_threads == 0 { 100 } else { max_threads },
+                dumped_threads: 0,
+            }
+        }
+
+        fn begin_thread_or_truncate(&mut self) -> ControlFlow<()> {
+            if self.dumped_threads != 0 {
+                puts(self.fd, "\n");
+            }
+            if self.dumped_threads >= self.max_threads {
+                puts(self.fd, "...\n");
+                return ControlFlow::Break(());
+            }
+            self.dumped_threads += 1;
+            ControlFlow::Continue(())
+        }
+
+        #[cfg(feature = "threading")]
+        fn dump_other_threads(
+            &mut self,
+            registry: &HashMap<u64, ThreadFrameSlot>,
+        ) -> ControlFlow<()> {
+            let fd = self.fd;
+            let current_tid = current_thread_id();
+            #[expect(
+                clippy::iter_over_hash_type,
+                reason = "Iteration order doesn't matter here"
+            )]
+            for (&tid, slot) in registry {
+                if tid == current_tid {
+                    continue;
+                }
+                self.begin_thread_or_truncate()?;
+                write_thread_id(fd, tid, false);
+                if slot
+                    .try_while_parked(|| dump_slot_frames(fd, slot))
+                    .is_none()
+                {
+                    puts(fd, "  <thread is running>\n");
+                }
+            }
+            ControlFlow::Continue(())
+        }
+
+        fn dump_current_thread(&mut self) {
+            if self.begin_thread_or_truncate().is_continue() {
+                write_thread_id(self.fd, current_thread_id(), true);
+                dump_live_frames(self.fd);
+            }
+        }
+    }
+
     /// Dump tracebacks of all threads.
     #[cfg(any(unix, windows))]
     fn dump_all_threads(fd: i32, max_threads: isize, vm: &VirtualMachine) {
-        let max_threads = if max_threads == 0 { 100 } else { max_threads };
-        let mut nthreads = 0;
-        let mut begin_thread_dump = || {
-            if nthreads != 0 {
-                puts(fd, "\n");
-            }
-            if nthreads >= max_threads {
-                puts(fd, "...\n");
-                return false;
-            }
-            nthreads += 1;
-            true
-        };
+        let mut thread_dump = ThreadDump::new(fd, max_threads);
         // Get all threads' frame stacks from the shared registry
         // Stop the world so every other thread is parked at a safepoint
         // and its frame chain is quiescent and alive while we walk it (matches
         // faulthandler.dump_traceback running with the GIL held).
         #[cfg(feature = "threading")]
         {
-            use core::sync::atomic::Ordering;
-            let current_tid = rustpython_vm::stdlib::_thread::get_ident();
-            {
-                vm.state.stop_the_world.stop_the_world(&vm.state);
-                scopeguard::defer! { vm.state.stop_the_world.start_the_world(&vm.state); }
-                let registry = vm.state.thread_frames.lock();
-                #[expect(
-                    clippy::iter_over_hash_type,
-                    reason = "Iteration order doesn't matter here"
-                )]
-                for (&tid, slot) in registry.iter() {
-                    if tid == current_tid {
-                        continue;
-                    }
-                    if !begin_thread_dump() {
-                        return;
-                    }
-                    // Under STW, all other threads are suspended so their
-                    // stack-allocated iframes are stable. Walk via top_iframe
-                    // which covers both FrameObject and stack-allocated paths.
-                    let iframe_ptr = slot.top_iframe.load(Ordering::Relaxed)
-                        as *const rustpython_vm::frame::InterpreterFrame;
-                    write_thread_id(fd, tid, false);
-                    if iframe_ptr.is_null() {
-                        puts(fd, "  <no Python frame>\n");
-                    } else {
-                        let mut cur = iframe_ptr;
-                        let mut depth = 0;
-                        while !cur.is_null() && depth < 100 {
-                            let iframe = unsafe { &*cur };
-                            dump_iframe(fd, iframe);
-                            depth += 1;
-                            cur = iframe.previous();
-                        }
-                        if depth >= 100 && !cur.is_null() {
-                            puts(fd, "  ...\n");
-                        }
-                    }
-                }
-            }
-
-            // Now dump current thread from its live frame chain
-            // (includes stack-allocated iframes without FrameObject).
-            if !begin_thread_dump() {
+            vm.state.stop_the_world.stop_the_world(&vm.state);
+            scopeguard::defer! { vm.state.stop_the_world.start_the_world(&vm.state); }
+            // Under STW, all other threads are suspended so their
+            // stack-allocated iframes are stable. Walk via top_iframe
+            // which covers both FrameObject and stack-allocated paths.
+            let registry = vm.state.thread_frames.lock();
+            if thread_dump.dump_other_threads(&registry).is_break() {
                 return;
             }
-            write_thread_id(fd, current_tid, true);
-            dump_live_frames(fd);
         }
-
         #[cfg(not(feature = "threading"))]
-        {
-            let _ = vm;
-            if !begin_thread_dump() {
-                return;
-            }
-            write_thread_id(fd, current_thread_id(), true);
-            dump_live_frames(fd);
+        let _ = vm;
+
+        // Now dump current thread from its live frame chain
+        // (includes stack-allocated iframes without FrameObject).
+        thread_dump.dump_current_thread();
+    }
+
+    #[cfg(unix)]
+    fn dump_all_threads_in_signal_handler(fd: i32, max_threads: isize) {
+        let mut thread_dump = ThreadDump::new(fd, max_threads);
+        #[cfg(feature = "threading")]
+        match try_with_thread_registry_in_signal_handler(|registry| {
+            thread_dump.dump_other_threads(registry)
+        }) {
+            Some(ControlFlow::Continue(())) => {}
+            Some(ControlFlow::Break(())) => return,
+            None => puts(fd, "<Cannot show other threads>\n"),
         }
+        thread_dump.dump_current_thread();
     }
 
     #[derive(FromArgs)]
@@ -947,7 +1004,13 @@ mod decl {
             }
         };
 
-        faulthandler_dump_traceback(user.fd, user.all_threads);
+        if user.all_threads {
+            unless_already_dumping(|| {
+                dump_all_threads_in_signal_handler(user.fd, user.max_threads);
+            });
+        } else {
+            faulthandler_dump_traceback(user.fd, false);
+        }
 
         if user.chain {
             set_errno(save_errno);
@@ -985,6 +1048,8 @@ mod decl {
         all_threads: ArgIntoBool,
         #[pyarg(any, default = ArgIntoBool::FALSE)]
         chain: ArgIntoBool,
+        #[pyarg(named, default = 100)]
+        max_threads: isize,
     }
 
     #[cfg(unix)]
@@ -998,6 +1063,7 @@ mod decl {
             args.signum,
             fd,
             args.all_threads.into_bool(),
+            args.max_threads,
             args.chain.into_bool(),
             faulthandler_user_signal,
         )

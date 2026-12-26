@@ -106,6 +106,32 @@ pub struct ThreadSlot {
 }
 
 #[cfg(feature = "threading")]
+impl ThreadSlot {
+    /// Run `f` while the owning thread cannot change its frames.
+    ///
+    /// Returns `None` without waiting when that thread is running Python code.
+    /// The caller must hold the registry lock.
+    pub fn try_while_parked<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
+        match self.state.compare_exchange(
+            ThreadState::Detached as i32,
+            ThreadState::Suspended as i32,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => {
+                scopeguard::defer! {
+                    self.state.store(ThreadState::Detached as i32, Ordering::Release);
+                    self.thread.unpark();
+                }
+                Some(f())
+            }
+            Err(state) if state == ThreadState::Attached as i32 => None,
+            Err(_) => Some(f()),
+        }
+    }
+}
+
+#[cfg(feature = "threading")]
 pub type CurrentFrameSlot = Arc<ThreadSlot>;
 
 /// Coalesced per-thread frame-publishing state, touched on every
@@ -341,7 +367,7 @@ pub fn try_with_current_vm<R>(f: impl FnOnce(&VirtualMachine) -> R) -> Option<R>
     // current by then.
     VM_STACK
         .try_with(|vms| {
-            let vm = vms.borrow().last().copied()?;
+            let vm = vms.try_borrow().ok()?.last().copied()?;
             // SAFETY: entries in VM_STACK either borrow a VM for the dynamic
             // scope of a set_current_vm()/enter_vm() call or point at GILSTATE_VM.
             Some(f(unsafe { vm.as_ref() }))
@@ -620,6 +646,21 @@ pub fn current_thread_slot() -> Option<CurrentFrameSlot> {
 pub(crate) fn retain_cached_slots_after_fork(retained: &mut Vec<CurrentFrameSlot>) {
     INTERP_THREAD_SLOTS.with(|slots| retained.extend(slots.borrow().values().cloned()));
     CURRENT_THREAD_SLOT.with(|slot| retained.extend(slot.borrow().iter().cloned()));
+}
+
+#[cfg(feature = "threading")]
+pub fn try_with_thread_registry_in_signal_handler<R>(
+    f: impl FnOnce(&HashMap<u64, CurrentFrameSlot>) -> R,
+) -> Option<R> {
+    let runs_python_code = !get_current_frame().is_null();
+    if !runs_python_code {
+        return None;
+    }
+    try_with_current_vm(|vm| {
+        let registry = vm.state.thread_frames.try_lock()?;
+        Some(f(&registry))
+    })
+    .flatten()
 }
 
 /// Make `slot` the current thread slot (and the cached top-frame pointer).

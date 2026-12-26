@@ -252,6 +252,25 @@ if sys.platform not in ("wasi", "emscripten"):
                     traceback = output.read()
                     assert traceback.count(b"Thread 0x") == expected_threads, traceback
                     assert (b"\n...\n" in traceback) == truncated, traceback
+
+            if hasattr(faulthandler, "register") and hasattr(signal, "SIGUSR1"):
+                for max_threads, thread_headers, truncated in (
+                    (-1, 0, True),
+                    (0, 2, False),
+                    (sys.maxsize, 2, False),
+                ):
+                    with tempfile.TemporaryFile() as output:
+                        faulthandler.register(
+                            signal.SIGUSR1, file=output, max_threads=max_threads
+                        )
+                        signal.raise_signal(signal.SIGUSR1)
+                        faulthandler.unregister(signal.SIGUSR1)
+                        output.seek(0)
+                        traceback = output.read()
+                        assert (
+                            traceback.lower().count(b"thread 0x") == thread_headers
+                        ), traceback
+                        assert traceback.endswith(b"...\n") == truncated, traceback
         finally:
             faulthandler.cancel_dump_traceback_later()
             stop.set()

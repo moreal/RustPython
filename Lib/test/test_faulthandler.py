@@ -903,7 +903,6 @@ class FaultHandlerTests(unittest.TestCase):
     def test_register_chain(self):
         self.check_register(chain=True)
 
-    @unittest.expectedFailure  # TODO: RUSTPYTHON; faulthandler.register() does not support max_threads
     @unittest.skipIf(not hasattr(faulthandler, "register"),
                      "need faulthandler.register")
     def test_register_max_threads(self):
