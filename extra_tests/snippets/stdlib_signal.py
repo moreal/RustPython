@@ -449,3 +449,43 @@ def check_sigset_conversion():
 
 if sys.platform == "linux":
     check_sigset_conversion()
+
+
+def check_sigtimedwait_resumes_with_remaining_time():
+    timeout = 1.0
+    interrupted_after = 0.8
+    handled = []
+
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGUSR1])
+    previous_handler = signal.signal(
+        signal.SIGALRM, lambda signum, frame: handled.append(signum)
+    )
+    try:
+        signal.setitimer(signal.ITIMER_REAL, interrupted_after)
+        started = time.monotonic()
+        assert signal.sigtimedwait([signal.SIGUSR1], timeout) is None
+        elapsed = time.monotonic() - started
+    finally:
+        signal.signal(signal.SIGALRM, previous_handler)
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+
+    assert handled == [signal.SIGALRM]
+    assert timeout <= elapsed < timeout + interrupted_after, elapsed
+
+
+def check_siginfo_sender():
+    import os
+
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGUSR1])
+    try:
+        os.kill(os.getpid(), signal.SIGUSR1)
+        info = signal.sigwaitinfo([signal.SIGUSR1])
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+
+    assert (info.si_pid, info.si_uid) == (os.getpid(), os.getuid())
+
+
+if sys.platform == "linux":
+    check_sigtimedwait_resumes_with_remaining_time()
+    check_siginfo_sender()

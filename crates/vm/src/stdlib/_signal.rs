@@ -36,6 +36,15 @@ pub(crate) mod _signal {
         _ => {}
     }
 
+    cfg_select! {
+        target_os = "linux" => {
+            use crate::types::PyStructSequence;
+            use core::time::Duration;
+            use std::time::Instant;
+        }
+        _ => {}
+    }
+
     #[allow(non_camel_case_types)]
     type sighandler_t = cfg_select! {
         any(unix, windows) => libc::sighandler_t,
@@ -673,6 +682,77 @@ pub(crate) mod _signal {
     fn sigwait(sigset: SigSet, vm: &VirtualMachine) -> PyResult<i32> {
         vm.allow_threads(|| host_signal::sigwait(&sigset.0))
             .map_err(|e| e.into_pyexception(vm))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[pystruct_sequence_data]
+    struct SiginfoData {
+        si_signo: i32,
+        si_code: i32,
+        si_errno: i32,
+        si_pid: libc::pid_t,
+        si_uid: libc::uid_t,
+        si_status: i32,
+        si_band: libc::c_long,
+    }
+
+    #[cfg(target_os = "linux")]
+    #[pyattr]
+    #[pystruct_sequence(name = "struct_siginfo", module = "signal", data = "SiginfoData")]
+    struct PySiginfo;
+
+    #[cfg(target_os = "linux")]
+    #[pyclass(with(PyStructSequence))]
+    impl PySiginfo {}
+
+    #[cfg(target_os = "linux")]
+    impl From<host_signal::SignalInfo> for SiginfoData {
+        fn from(info: host_signal::SignalInfo) -> Self {
+            Self {
+                si_signo: info.signo,
+                si_code: info.code,
+                si_errno: info.errno,
+                si_pid: info.pid,
+                si_uid: info.uid,
+                si_status: info.status,
+                si_band: info.band,
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[pyfunction]
+    fn sigwaitinfo(sigset: SigSet, vm: &VirtualMachine) -> PyResult<SiginfoData> {
+        loop {
+            match vm.allow_threads(|| host_signal::sigwaitinfo(&sigset.0)) {
+                Ok(info) => return Ok(info.into()),
+                Err(err) if err.raw_os_error() == Some(libc::EINTR) => signal::check_signals(vm)?,
+                Err(err) => return Err(err.into_pyexception(vm)),
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[pyfunction]
+    fn sigtimedwait(
+        sigset: SigSet,
+        timeout: PyObjectRef,
+        vm: &VirtualMachine,
+    ) -> PyResult<Option<SiginfoData>> {
+        let timeout_nanoseconds = pytime::from_seconds_object(&timeout, Round::Ceiling, vm)?;
+        let timeout = u64::try_from(timeout_nanoseconds)
+            .map(Duration::from_nanos)
+            .map_err(|_| vm.new_value_error("timeout must be non-negative"))?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match vm.allow_threads(|| host_signal::sigtimedwait(&sigset.0, remaining)) {
+                Ok(info) => return Ok(Some(info.into())),
+                Err(err) if err.raw_os_error() == Some(libc::EAGAIN) => return Ok(None),
+                Err(err) if err.raw_os_error() == Some(libc::EINTR) => signal::check_signals(vm)?,
+                Err(err) => return Err(err.into_pyexception(vm)),
+            }
+        }
     }
 
     #[cfg(unix)]
