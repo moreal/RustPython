@@ -181,6 +181,116 @@ mod _hmac {
         compute_hmac(hash, args.key, args.msg, vm)
     }
 
+    #[pyfunction]
+    fn compute_md5(key: PyObjectRef, msg: PyObjectRef, vm: &VirtualMachine) -> PyResult<PyBytes> {
+        compute_named_hmac("md5", key, msg, vm)
+    }
+
+    #[pyfunction]
+    fn compute_sha1(key: PyObjectRef, msg: PyObjectRef, vm: &VirtualMachine) -> PyResult<PyBytes> {
+        compute_named_hmac("sha1", key, msg, vm)
+    }
+
+    #[pyfunction]
+    fn compute_sha224(
+        key: PyObjectRef,
+        msg: PyObjectRef,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyBytes> {
+        compute_named_hmac("sha224", key, msg, vm)
+    }
+
+    #[pyfunction]
+    fn compute_sha256(
+        key: PyObjectRef,
+        msg: PyObjectRef,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyBytes> {
+        compute_named_hmac("sha256", key, msg, vm)
+    }
+
+    #[pyfunction]
+    fn compute_sha384(
+        key: PyObjectRef,
+        msg: PyObjectRef,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyBytes> {
+        compute_named_hmac("sha384", key, msg, vm)
+    }
+
+    #[pyfunction]
+    fn compute_sha512(
+        key: PyObjectRef,
+        msg: PyObjectRef,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyBytes> {
+        compute_named_hmac("sha512", key, msg, vm)
+    }
+
+    #[pyfunction]
+    fn compute_sha3_224(
+        key: PyObjectRef,
+        msg: PyObjectRef,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyBytes> {
+        compute_named_hmac("sha3_224", key, msg, vm)
+    }
+
+    #[pyfunction]
+    fn compute_sha3_256(
+        key: PyObjectRef,
+        msg: PyObjectRef,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyBytes> {
+        compute_named_hmac("sha3_256", key, msg, vm)
+    }
+
+    #[pyfunction]
+    fn compute_sha3_384(
+        key: PyObjectRef,
+        msg: PyObjectRef,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyBytes> {
+        compute_named_hmac("sha3_384", key, msg, vm)
+    }
+
+    #[pyfunction]
+    fn compute_sha3_512(
+        key: PyObjectRef,
+        msg: PyObjectRef,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyBytes> {
+        compute_named_hmac("sha3_512", key, msg, vm)
+    }
+
+    #[pyfunction]
+    fn compute_blake2s_32(
+        key: PyObjectRef,
+        msg: PyObjectRef,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyBytes> {
+        compute_named_hmac("blake2s", key, msg, vm)
+    }
+
+    #[pyfunction]
+    fn compute_blake2b_32(
+        key: PyObjectRef,
+        msg: PyObjectRef,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyBytes> {
+        compute_named_hmac("blake2b", key, msg, vm)
+    }
+
+    fn compute_named_hmac(
+        name: &str,
+        key: PyObjectRef,
+        msg: PyObjectRef,
+        vm: &VirtualMachine,
+    ) -> PyResult<PyBytes> {
+        let hash = HashInfo::from_name(name).expect("known hash name");
+        compute_hmac(hash, key, msg, vm)
+    }
+
     fn compute_hmac(
         hash: HashInfo,
         key: PyObjectRef,
