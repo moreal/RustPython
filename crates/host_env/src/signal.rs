@@ -314,6 +314,37 @@ pub fn pthread_sigmask(how: i32, set: &libc::sigset_t) -> io::Result<libc::sigse
     }
 }
 
+#[cfg(unix)]
+pub fn sigpending() -> io::Result<libc::sigset_t> {
+    let mut set = sigemptyset()?;
+    unsafe { libc::sigpending(&mut set) }.check_libc_zero()?;
+    Ok(set)
+}
+
+#[cfg(unix)]
+pub fn sigwait(set: &libc::sigset_t) -> io::Result<i32> {
+    let mut signum = 0;
+    let err = unsafe { libc::sigwait(set, &mut signum) };
+    if err != 0 {
+        Err(io::Error::from_raw_os_error(err))
+    } else {
+        Ok(signum)
+    }
+}
+
+/// # Safety
+///
+/// `thread_id` must be the `pthread_t` of a thread whose lifetime has not ended.
+#[cfg(unix)]
+pub unsafe fn pthread_kill(thread_id: libc::c_ulong, signalnum: i32) -> io::Result<()> {
+    let err = unsafe { libc::pthread_kill(thread_id as libc::pthread_t, signalnum) };
+    if err != 0 {
+        Err(io::Error::from_raw_os_error(err))
+    } else {
+        Ok(())
+    }
+}
+
 #[cfg(any(target_os = "android", target_os = "linux"))]
 pub fn pidfd_send_signal(pidfd: i32, sig: i32, flags: u32) -> io::Result<()> {
     let ret = unsafe {
