@@ -30,6 +30,7 @@ mod zlib;
 
 mod blake2;
 mod hashlib;
+mod hmac;
 mod md5;
 mod sha1;
 mod sha256;
@@ -220,6 +221,7 @@ pub fn stdlib_module_defs(ctx: &Context) -> Vec<&'static builtins::PyModuleDef> 
         ))]
         grp::module_def(ctx),
         hashlib::module_def(ctx),
+        hmac::module_def(ctx),
         json::module_def(ctx),
         #[cfg(all(
             feature = "host_env",

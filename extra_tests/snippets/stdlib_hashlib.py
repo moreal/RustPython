@@ -5,6 +5,7 @@ import array
 import hashlib
 import sys
 
+import _hmac
 from testutils import assert_raises
 
 # print(hashlib.md5)
@@ -63,6 +64,17 @@ for openssl_name, name in (("blake2b512", "blake2b"), ("blake2s256", "blake2s"))
     assert h.digest() == hashlib.new(name, b"a").digest()
     assert _hashlib.hmac_new(b"key", b"a", openssl_name).name == f"hmac-{name}"
     assert hashlib.pbkdf2_hmac(openssl_name, b"password", b"salt", 1)
+
+for hacl_name, name in (
+    ("sha2_224", "sha224"),
+    ("sha2_256", "sha256"),
+    ("sha2_384", "sha384"),
+    ("sha2_512", "sha512"),
+    ("blake2b_32", "blake2b"),
+    ("blake2s_32", "blake2s"),
+):
+    digest = _hmac.compute_digest(b"key", b"a", hacl_name)
+    assert digest == _hashlib.hmac_digest(b"key", b"a", name)
 
 # The single-algorithm modules set up their own types rather than relying on
 # hashlib having done it.
