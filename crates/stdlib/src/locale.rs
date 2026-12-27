@@ -61,7 +61,16 @@ mod _locale {
         vm.ctx.new_list(group_vec)
     }
 
-    fn pystr_from_bytes(vm: &VirtualMachine, bytes: &[u8]) -> PyObjectRef {
+    fn pystr_from_bytes(vm: &VirtualMachine, category: i32, bytes: &[u8]) -> PyObjectRef {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if !bytes.is_ascii()
+            && let Some(decoded) = host_locale::decode_with_category_encoding(category, bytes)
+        {
+            return vm.new_pyobj(decoded);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = category;
+
         // Fast path: ASCII/UTF-8
         if let Ok(s) = core::str::from_utf8(bytes) {
             return vm.new_pyobj(s);
@@ -176,7 +185,13 @@ mod _locale {
         let lc = host_locale::localeconv_data();
 
         macro_rules! set_string_field {
-            ($lc:expr, $field:ident) => {{ result.set_item(stringify!($field), pystr_from_bytes(vm, &$lc.$field), vm)? }};
+            ($lc:expr, $category:expr, $field:ident) => {{
+                result.set_item(
+                    stringify!($field),
+                    pystr_from_bytes(vm, $category, &$lc.$field),
+                    vm,
+                )?
+            }};
         }
 
         macro_rules! set_int_field {
@@ -202,15 +217,15 @@ mod _locale {
         set_int_field!(lc, n_cs_precedes);
         set_int_field!(lc, p_sign_posn);
         set_int_field!(lc, n_sign_posn);
-        set_string_field!(lc, decimal_point);
-        set_string_field!(lc, thousands_sep);
-        set_string_field!(lc, int_curr_symbol);
-        set_string_field!(lc, currency_symbol);
-        set_string_field!(lc, mon_decimal_point);
-        set_string_field!(lc, mon_thousands_sep);
+        set_string_field!(lc, LC_NUMERIC, decimal_point);
+        set_string_field!(lc, LC_NUMERIC, thousands_sep);
+        set_string_field!(lc, LC_MONETARY, int_curr_symbol);
+        set_string_field!(lc, LC_MONETARY, currency_symbol);
+        set_string_field!(lc, LC_MONETARY, mon_decimal_point);
+        set_string_field!(lc, LC_MONETARY, mon_thousands_sep);
         set_int_field!(lc, n_sep_by_space);
-        set_string_field!(lc, positive_sign);
-        set_string_field!(lc, negative_sign);
+        set_string_field!(lc, LC_MONETARY, positive_sign);
+        set_string_field!(lc, LC_MONETARY, negative_sign);
         Ok(result)
     }
 
@@ -280,19 +295,25 @@ mod _locale {
         let Some(result) = result else {
             return Err(vm.new_exception_msg(error, "unsupported locale setting".into()));
         };
-        Ok(pystr_from_bytes(vm, &result))
+        Ok(pystr_from_bytes(vm, LC_CTYPE, &result))
     }
 
     #[cfg(target_os = "wasi")]
     #[pyattr]
     use rustpython_host_env::locale::{NOSTR, YESSTR};
 
-    #[cfg(target_os = "wasi")]
+    #[cfg(any(
+        target_os = "wasi",
+        all(
+            unix,
+            not(any(target_os = "ios", target_os = "android", target_os = "redox"))
+        )
+    ))]
     #[pyfunction]
     fn nl_langinfo(key: rustpython_vm::function::ArgCInt, vm: &VirtualMachine) -> PyResult {
-        let bytes = host_locale::wasi_langinfo(key.into_primitive())
+        let info = host_locale::nl_langinfo(key.into_primitive())
             .ok_or_else(|| vm.new_value_error("unsupported langinfo constant"))?;
-        Ok(pystr_from_bytes(vm, &bytes))
+        Ok(pystr_from_bytes(vm, info.category, &info.value))
     }
 
     #[cfg(windows)]

@@ -439,73 +439,109 @@ pub fn nl_langinfo_codeset() -> Option<Vec<u8>> {
 #[cfg(target_os = "wasi")]
 pub use libc::{NOSTR, YESSTR};
 
+pub struct LangInfo {
+    pub category: libc::c_int,
+    pub value: Vec<u8>,
+}
+
 /// Query one of the string-valued langinfo constants exposed by CPython.
-#[cfg(target_os = "wasi")]
-pub fn wasi_langinfo(item: libc::nl_item) -> Option<Vec<u8>> {
-    const ITEMS: &[libc::nl_item] = &[
-        DAY_1,
-        DAY_2,
-        DAY_3,
-        DAY_4,
-        DAY_5,
-        DAY_6,
-        DAY_7,
-        ABDAY_1,
-        ABDAY_2,
-        ABDAY_3,
-        ABDAY_4,
-        ABDAY_5,
-        ABDAY_6,
-        ABDAY_7,
-        MON_1,
-        MON_2,
-        MON_3,
-        MON_4,
-        MON_5,
-        MON_6,
-        MON_7,
-        MON_8,
-        MON_9,
-        MON_10,
-        MON_11,
-        MON_12,
-        ABMON_1,
-        ABMON_2,
-        ABMON_3,
-        ABMON_4,
-        ABMON_5,
-        ABMON_6,
-        ABMON_7,
-        ABMON_8,
-        ABMON_9,
-        ABMON_10,
-        ABMON_11,
-        ABMON_12,
-        RADIXCHAR,
-        THOUSEP,
-        YESSTR,
-        NOSTR,
-        CRNCYSTR,
-        D_T_FMT,
-        D_FMT,
-        T_FMT,
-        AM_STR,
-        PM_STR,
-        CODESET,
-        T_FMT_AMPM,
-        ERA,
-        ERA_D_FMT,
-        ERA_D_T_FMT,
-        ERA_T_FMT,
-        ALT_DIGITS,
-        YESEXPR,
-        NOEXPR,
-    ];
-    if !ITEMS.contains(&item) {
+#[cfg(any(
+    target_os = "wasi",
+    all(
+        unix,
+        not(any(target_os = "ios", target_os = "android", target_os = "redox"))
+    )
+))]
+pub fn nl_langinfo(item: libc::nl_item) -> Option<LangInfo> {
+    // Only the supported string-valued items may be read as C strings.
+    let category = langinfo_category(item)?;
+    let ptr = unsafe { libc::nl_langinfo(item) };
+    let value = match item {
+        #[cfg(target_env = "gnu")]
+        ALT_DIGITS => copy_cstr_list(ptr, ALT_DIGITS_MAX_COUNT),
+        #[cfg(target_env = "gnu")]
+        ERA => copy_cstr_list(ptr, usize::MAX),
+        _ => copy_cstr(ptr),
+    };
+    Some(LangInfo { category, value })
+}
+
+#[cfg(any(
+    target_os = "wasi",
+    all(
+        unix,
+        not(any(target_os = "ios", target_os = "android", target_os = "redox"))
+    )
+))]
+fn langinfo_category(item: libc::nl_item) -> Option<libc::c_int> {
+    let category = match item {
+        CODESET => LC_CTYPE,
+        RADIXCHAR | THOUSEP => LC_NUMERIC,
+        CRNCYSTR => LC_MONETARY,
+        YESEXPR | NOEXPR => LC_MESSAGES,
+        #[cfg(target_os = "wasi")]
+        YESSTR | NOSTR => LC_MESSAGES,
+        DAY_1 | DAY_2 | DAY_3 | DAY_4 | DAY_5 | DAY_6 | DAY_7 | ABDAY_1 | ABDAY_2 | ABDAY_3
+        | ABDAY_4 | ABDAY_5 | ABDAY_6 | ABDAY_7 | MON_1 | MON_2 | MON_3 | MON_4 | MON_5 | MON_6
+        | MON_7 | MON_8 | MON_9 | MON_10 | MON_11 | MON_12 | ABMON_1 | ABMON_2 | ABMON_3
+        | ABMON_4 | ABMON_5 | ABMON_6 | ABMON_7 | ABMON_8 | ABMON_9 | ABMON_10 | ABMON_11
+        | ABMON_12 | D_T_FMT | D_FMT | T_FMT | T_FMT_AMPM | AM_STR | PM_STR | ERA | ERA_D_FMT
+        | ERA_D_T_FMT | ERA_T_FMT | ALT_DIGITS => LC_TIME,
+        _ => return None,
+    };
+    Some(category)
+}
+
+#[cfg(all(unix, target_env = "gnu"))]
+const ALT_DIGITS_MAX_COUNT: usize = 100;
+
+/// POSIX separates the items of a langinfo list with semicolons, but glibc
+/// separates them with NULs.
+#[cfg(all(unix, target_env = "gnu"))]
+fn copy_cstr_list(ptr: *const libc::c_char, max_count: usize) -> Vec<u8> {
+    let mut items = Vec::new();
+    let mut cur = ptr;
+    while items.len() < max_count {
+        let item = copy_cstr(cur);
+        if item.is_empty() {
+            break;
+        }
+        cur = unsafe { cur.add(item.len() + 1) };
+        items.push(item);
+    }
+    items.join(&b';')
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn decode_with_category_encoding(category: libc::c_int, bytes: &[u8]) -> Option<String> {
+    unsafe extern "C" {
+        fn mbstowcs(
+            destination: *mut libc::wchar_t,
+            source: *const libc::c_char,
+            capacity: usize,
+        ) -> usize;
+    }
+
+    let name = alloc::ffi::CString::new(setlocale(category, None)?).ok()?;
+    let source = alloc::ffi::CString::new(bytes).ok()?;
+    let mut wide: Vec<libc::wchar_t> = vec![0; bytes.len() + 1];
+
+    let locale = unsafe { libc::newlocale(libc::LC_CTYPE_MASK, name.as_ptr(), ptr::null_mut()) };
+    if locale.is_null() {
         return None;
     }
-    // Only the supported string-valued items may be read as C strings.
-    Some(copy_cstr(unsafe { libc::nl_langinfo(item) }))
+    let written = unsafe {
+        let previous = libc::uselocale(locale);
+        let written = mbstowcs(wide.as_mut_ptr(), source.as_ptr(), wide.len());
+        libc::uselocale(previous);
+        libc::freelocale(locale);
+        written
+    };
+
+    wide.get(..written)?
+        .iter()
+        .map(|&value| u32::try_from(value).ok().and_then(char::from_u32))
+        .collect()
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
