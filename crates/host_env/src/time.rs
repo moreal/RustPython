@@ -588,6 +588,21 @@ pub fn clock_getres(id: ClockId) -> std::io::Result<Duration> {
     Ok(Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32))
 }
 
+/// # Safety
+///
+/// `thread_id` must be the `pthread_t` of a thread whose lifetime has not ended.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+pub unsafe fn pthread_getcpuclockid(thread_id: libc::c_ulong) -> std::io::Result<ClockId> {
+    let mut clock_id = core::mem::MaybeUninit::uninit();
+    let err =
+        unsafe { libc::pthread_getcpuclockid(thread_id as libc::pthread_t, clock_id.as_mut_ptr()) };
+    if err != 0 {
+        Err(std::io::Error::from_raw_os_error(err))
+    } else {
+        Ok(ClockId::from_raw(unsafe { clock_id.assume_init() }))
+    }
+}
+
 #[cfg(all(unix, not(target_os = "redox"), not(target_vendor = "apple")))]
 pub fn clock_settime(id: ClockId, time: Duration) -> std::io::Result<()> {
     let ts = nix::sys::time::TimeSpec::from(time);
