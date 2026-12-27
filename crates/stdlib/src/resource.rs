@@ -4,6 +4,8 @@ pub(crate) use resource::module_def;
 
 #[pymodule]
 mod resource {
+    #[cfg(target_os = "linux")]
+    use crate::vm::function::OptionalOption;
     use crate::vm::{
         PyObject, PyObjectRef, PyResult, TryFromBorrowedObject, VirtualMachine,
         convert::{ToPyException, ToPyObject},
@@ -231,6 +233,37 @@ mod resource {
             }
             io::ErrorKind::PermissionDenied => {
                 vm.new_value_error("not allowed to raise maximum limit")
+            }
+            _ => e.to_pyexception(vm),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[pyfunction]
+    fn prlimit(
+        pid: i32,
+        resource: i32,
+        limits: OptionalOption,
+        vm: &VirtualMachine,
+    ) -> PyResult<Limits> {
+        if !(0..RLIM_NLIMITS).contains(&resource) {
+            return Err(vm.new_value_error("invalid resource specified"));
+        }
+
+        let limits = limits.flatten();
+        vm.audit("resource.prlimit", || (pid, resource, limits.clone()))?;
+        let new_limit = limits
+            .map(|limits| Limits::try_from_borrowed_object(vm, &limits))
+            .transpose()?;
+        let res = host_resource::prlimit(
+            pid,
+            resource as host_resource::rlim_t,
+            new_limit.map(|limits| limits.0),
+        );
+
+        res.map(Limits).map_err(|e| match e.kind() {
+            io::ErrorKind::InvalidInput => {
+                vm.new_value_error("current limit exceeds maximum limit")
             }
             _ => e.to_pyexception(vm),
         })
