@@ -140,6 +140,21 @@ pub fn setrlimit(resource: libc::rlim_t, limits: libc::rlimit) -> io::Result<()>
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+pub fn prlimit(
+    pid: libc::pid_t,
+    resource: libc::rlim_t,
+    new_limit: Option<libc::rlimit>,
+) -> io::Result<libc::rlimit> {
+    let new_limit = new_limit
+        .as_ref()
+        .map_or(core::ptr::null(), core::ptr::from_ref);
+    let mut old_limit = core::mem::MaybeUninit::<libc::rlimit>::uninit();
+    unsafe { libc::prlimit(pid, resource as _, new_limit, old_limit.as_mut_ptr()) }
+        .check_libc_neg()?;
+    Ok(unsafe { old_limit.assume_init() })
+}
+
 #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
 pub fn disable_core_dumps() {
     let rl = libc::rlimit {
