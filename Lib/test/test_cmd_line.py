@@ -1363,7 +1363,6 @@ class CmdLineTest(unittest.TestCase):
         assert_python_ok("-W", "always", "-X", "tlbc=1", "-c", code)
         assert_python_ok("-W", "always", "-c", code, PYTHON_TLBC="1")
 
-    @unittest.expectedFailure  # TODO: RUSTPYTHON
     @unittest.skipUnless(support.Py_GIL_DISABLED,
                          "PYTHON_TLBC and -X tlbc"
                          " only supported in Py_GIL_DISABLED builds")

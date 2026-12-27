@@ -338,8 +338,7 @@ pub fn parse_opts() -> Result<(Settings, RunMode), lexopt::Error> {
     }
 
     if let Some(val) = get_env("PYTHON_THREAD_INHERIT_CONTEXT").filter(|val| !val.is_empty()) {
-        settings.thread_inherit_context = match val.to_str().and_then(parse_thread_inherit_context)
-        {
+        settings.thread_inherit_context = match val.to_str().and_then(parse_startup_bool) {
             Some(enabled) => enabled,
             _ => {
                 error!(
@@ -352,6 +351,10 @@ pub fn parse_opts() -> Result<(Settings, RunMode), lexopt::Error> {
         };
     }
 
+    if let Some(val) = get_env("PYTHON_TLBC").filter(|val| !val.is_empty()) {
+        validate_tlbc(val.to_str(), "PYTHON_TLBC=N: N");
+    }
+
     // CPython uses the first occurrence of these -X options.
     let mut lazy_imports_option_seen = false;
     let mut import_time_option_seen = false;
@@ -360,6 +363,7 @@ pub fn parse_opts() -> Result<(Settings, RunMode), lexopt::Error> {
     let mut pycache_prefix_option_seen = false;
     let mut thread_inherit_context_option_seen = false;
     let mut cpu_count_option_seen = false;
+    let mut tlbc_option_seen = false;
     let xopts = args.implementation_option.into_iter().map(|s| {
         let (name, value) = match s.split_once('=') {
             Some((name, value)) => (name.to_owned(), Some(value)),
@@ -434,8 +438,7 @@ pub fn parse_opts() -> Result<(Settings, RunMode), lexopt::Error> {
                 };
             }
             "thread_inherit_context" if !thread_inherit_context_option_seen => {
-                settings.thread_inherit_context = match value.and_then(parse_thread_inherit_context)
-                {
+                settings.thread_inherit_context = match value.and_then(parse_startup_bool) {
                     Some(enabled) => enabled,
                     _ => {
                         error!(
@@ -447,6 +450,10 @@ pub fn parse_opts() -> Result<(Settings, RunMode), lexopt::Error> {
                     }
                 };
                 thread_inherit_context_option_seen = true;
+            }
+            "tlbc" if !tlbc_option_seen => {
+                validate_tlbc(value, "-X tlbc=n: n");
+                tlbc_option_seen = true;
             }
             _ => {}
         }
@@ -604,11 +611,21 @@ fn parse_startup_decimal(value: &str) -> Option<i32> {
     }
 }
 
-fn parse_thread_inherit_context(value: &str) -> Option<bool> {
+fn parse_startup_bool(value: &str) -> Option<bool> {
     match parse_startup_decimal(value)? {
         0 => Some(false),
         1 => Some(true),
         _ => None,
+    }
+}
+
+fn validate_tlbc(value: Option<&str>, option_usage: &str) {
+    if value.and_then(parse_startup_bool).is_none() {
+        eprintln!(
+            "Fatal Python error: config_init_tlbc: {option_usage} is missing or invalid\n\
+             Python runtime state: preinitialized\n"
+        );
+        std::process::exit(1);
     }
 }
 
