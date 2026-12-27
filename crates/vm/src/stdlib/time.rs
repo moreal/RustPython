@@ -1039,6 +1039,8 @@ mod decl {
 mod platform {
     #[allow(unused_imports)]
     use super::decl::{SEC_TO_NS, StructTimeData, US_TO_NS, struct_time_from_native_tm};
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+    use crate::function::ArgIndex;
     #[cfg_attr(target_os = "macos", allow(unused_imports))]
     use crate::{
         PyObject, PyRef, PyResult, TryFromBorrowedObject, VirtualMachine,
@@ -1154,6 +1156,19 @@ mod platform {
     fn clock_getres(clk_id: ClockId, vm: &VirtualMachine) -> PyResult<f64> {
         rustpython_host_env::time::clock_getres(clk_id)
             .map(|d| d.as_secs_f64())
+            .map_err(|e| e.into_pyexception(vm))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+    #[pyfunction]
+    fn pthread_getcpuclockid(
+        thread_id: ArgIndex,
+        vm: &VirtualMachine,
+    ) -> PyResult<libc::clockid_t> {
+        let thread_id =
+            thread_id.as_unsigned_bitfield::<{ libc::c_ulong::BITS }>(vm)? as libc::c_ulong;
+        unsafe { host_time::pthread_getcpuclockid(thread_id) }
+            .map(ClockId::as_raw)
             .map_err(|e| e.into_pyexception(vm))
     }
 
