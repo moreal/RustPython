@@ -606,7 +606,7 @@ impl PyStr {
             .map_or_else(|| self.as_wtf8().to_string_lossy(), Cow::Borrowed)
     }
 
-    pub const fn kind(&self) -> StrKind {
+    pub fn kind(&self) -> StrKind {
         self.data.kind()
     }
 
@@ -615,7 +615,7 @@ impl PyStr {
         self.data.as_str_kind()
     }
 
-    pub const fn is_utf8(&self) -> bool {
+    pub fn is_utf8(&self) -> bool {
         self.kind().is_utf8()
     }
 
@@ -953,7 +953,7 @@ impl Py<PyStr> {
 
     #[pymethod]
     fn __sizeof__(&self) -> usize {
-        core::mem::size_of::<PyStr>() + self.byte_len() * core::mem::size_of::<u8>()
+        core::mem::size_of::<PyStr>() + self.data.capacity()
     }
 
     #[pymethod]
@@ -2864,6 +2864,18 @@ mod tests {
     use super::*;
     use crate::{Context, Interpreter, Py};
     use rustpython_common::wtf8::Wtf8Buf;
+
+    #[test]
+    fn str_sizeof_includes_spare_capacity() {
+        Interpreter::without_stdlib(Default::default()).enter(|vm| {
+            let mut text = vm.ctx.new_str("x".repeat(128));
+            text.concat_in_place(Wtf8::new("y"), vm);
+            let capacity = text.data.capacity();
+            assert_eq!(text.byte_len(), 129);
+            assert!(capacity > text.byte_len());
+            assert_eq!(text.__sizeof__(), core::mem::size_of::<PyStr>() + capacity);
+        });
+    }
 
     #[test]
     fn str_title() {

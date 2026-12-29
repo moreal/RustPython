@@ -1733,3 +1733,44 @@ table = {ord("a"): "x", ChangesTable(ord("é")): "z"}
 assert "aéa".translate(table) == "xzy"
 table = {ord("a"): "x", ChangesTable(ord("b")): "zz"}
 assert "aba".translate(table) == "xzzy"
+
+
+def append_repeatedly(text, piece, count):
+    for _ in range(count):
+        text += piece
+    return text
+
+
+def append_self_repeatedly(text, count):
+    hash(text)
+    for _ in range(count):
+        text += text
+    return text
+
+
+def append_keeping_snapshots(text, piece, count):
+    snapshots = [text]
+    for _ in range(count):
+        hash(text)
+        text += piece
+        snapshots.append(text)
+    return snapshots
+
+
+for text in ("ab", "a가", "\ud800가"):
+    doubled = append_self_repeatedly(text, 12)
+    assert doubled == text * 2**12
+    assert hash(doubled) == hash(text * 2**12)
+    assert len(doubled) == 2**13
+    assert doubled[4097] == doubled[-1] == text[1]
+
+    for piece in ("x", "é", "\udc00"):
+        grown = append_repeatedly(text, piece, 1000)
+        assert grown == text + piece * 1000
+        assert hash(grown) == hash(text + piece * 1000)
+        assert len(grown) == 1002
+        assert grown[1] == text[1]
+        assert grown[2] == grown[-1] == piece
+
+        for count, snapshot in enumerate(append_keeping_snapshots(text, piece, 100)):
+            assert snapshot == text + piece * count
