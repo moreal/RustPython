@@ -126,9 +126,8 @@ const MAX_WALK_TO_INDEX: usize = 4;
 
 #[derive(Debug, Clone)]
 pub struct StrData {
-    data: Box<Wtf8>,
-    kind: StrKind,
-    len: StrLen,
+    data: Wtf8Buf,
+    metadata: StrMetadata,
     index: Wtf8IndexSlot,
 }
 
@@ -180,50 +179,92 @@ impl Drop for Wtf8IndexSlot {
     }
 }
 
-struct StrLen(PyAtomic<usize>);
+struct StrMetadata(PyAtomic<usize>);
 
-impl From<usize> for StrLen {
-    #[inline(always)]
-    fn from(value: usize) -> Self {
-        Self(Radium::new(value))
+const _: () = assert!(StrMetadata::MAX_EXTRA_BYTES < StrMetadata::ASCII);
+
+impl fmt::Debug for StrMetadata {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("StrMetadata")
+            .field("kind", &self.kind())
+            .field("extra_bytes", &self.cached_extra_bytes())
+            .finish()
     }
 }
 
-impl fmt::Debug for StrLen {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let len = self.0.load(Relaxed);
-        if len == usize::MAX {
-            f.write_str("<uncomputed>")
-        } else {
-            len.fmt(f)
+impl StrMetadata {
+    const WTF8_BIT: usize = 1 << (usize::BITS - 1);
+    const EXTRA_BYTES_MASK: usize = Self::WTF8_BIT - 1;
+    const EXTRA_BYTES_UNCOMPUTED: usize = Self::EXTRA_BYTES_MASK;
+    const ASCII: usize = Self::EXTRA_BYTES_MASK - 1;
+    const MAX_BYTES_PER_CODE_POINT: usize = 4;
+    const MAX_EXTRA_BYTES: usize =
+        isize::MAX as usize / Self::MAX_BYTES_PER_CODE_POINT * (Self::MAX_BYTES_PER_CODE_POINT - 1);
+
+    #[inline(always)]
+    fn new(kind: StrKind, extra_bytes: Option<usize>) -> Self {
+        Self(Radium::new(Self::encode(kind, extra_bytes)))
+    }
+
+    #[inline(always)]
+    fn encode(kind: StrKind, extra_bytes: Option<usize>) -> usize {
+        let extra_bytes = extra_bytes.unwrap_or(Self::EXTRA_BYTES_UNCOMPUTED);
+        match kind {
+            StrKind::Ascii => Self::ASCII,
+            StrKind::Utf8 => extra_bytes,
+            StrKind::Wtf8 => extra_bytes | Self::WTF8_BIT,
         }
     }
-}
 
-impl StrLen {
     #[inline(always)]
-    fn zero() -> Self {
-        0usize.into()
+    fn kind(&self) -> StrKind {
+        let metadata = self.0.load(Relaxed);
+        if metadata == Self::ASCII {
+            StrKind::Ascii
+        } else if metadata & Self::WTF8_BIT == 0 {
+            StrKind::Utf8
+        } else {
+            StrKind::Wtf8
+        }
     }
 
     #[inline(always)]
-    fn uncomputed() -> Self {
-        usize::MAX.into()
+    fn cached_extra_bytes(&self) -> Option<usize> {
+        let metadata = self.0.load(Relaxed);
+        match metadata & Self::EXTRA_BYTES_MASK {
+            Self::ASCII => Some(0),
+            Self::EXTRA_BYTES_UNCOMPUTED => None,
+            extra_bytes => Some(extra_bytes),
+        }
+    }
+
+    #[inline(always)]
+    fn store(&self, kind: StrKind, extra_bytes: Option<usize>) {
+        self.0.store(Self::encode(kind, extra_bytes), Relaxed);
     }
 }
 
-impl Clone for StrLen {
+impl Clone for StrMetadata {
     fn clone(&self) -> Self {
-        Self(self.0.load(Relaxed).into())
+        Self(Radium::new(self.0.load(Relaxed)))
     }
+}
+
+fn round_up_to_allocator_size_class(size: usize) -> usize {
+    const CLASSES_PER_DOUBLING: usize = 4;
+    const MIN_CLASS_STEP: usize = 16;
+    let Some(upper_power) = size.checked_next_power_of_two() else {
+        return size;
+    };
+    let step = upper_power / 2 / CLASSES_PER_DOUBLING;
+    size.next_multiple_of(step.max(MIN_CLASS_STEP))
 }
 
 impl Default for StrData {
     fn default() -> Self {
         Self {
-            data: <Box<Wtf8>>::default(),
-            kind: StrKind::Ascii,
-            len: StrLen::zero(),
+            data: Wtf8Buf::new(),
+            metadata: StrMetadata::new(StrKind::Ascii, Some(0)),
             index: Wtf8IndexSlot::new(),
         }
     }
@@ -252,9 +293,8 @@ impl From<Box<AsciiStr>> for StrData {
     #[inline]
     fn from(value: Box<AsciiStr>) -> Self {
         Self {
-            len: value.len().into(),
-            data: value.into(),
-            kind: StrKind::Ascii,
+            metadata: StrMetadata::new(StrKind::Ascii, Some(0)),
+            data: Wtf8Buf::from_box(value.into()),
             index: Wtf8IndexSlot::new(),
         }
     }
@@ -272,9 +312,8 @@ impl From<char> for StrData {
             ch.into()
         } else {
             Self {
-                data: ch.to_string().into(),
-                kind: StrKind::Utf8,
-                len: 1.into(),
+                data: Wtf8Buf::from_string(ch.to_string()),
+                metadata: StrMetadata::new(StrKind::Utf8, Some(ch.len_utf8() - 1)),
                 index: Wtf8IndexSlot::new(),
             }
         }
@@ -287,9 +326,8 @@ impl From<CodePoint> for StrData {
             ch.into()
         } else {
             Self {
-                data: Wtf8Buf::from(ch).into(),
-                kind: StrKind::Wtf8,
-                len: 1.into(),
+                data: Wtf8Buf::from(ch),
+                metadata: StrMetadata::new(StrKind::Wtf8, Some(ch.len_wtf8() - 1)),
                 index: Wtf8IndexSlot::new(),
             }
         }
@@ -302,14 +340,9 @@ impl StrData {
     /// Given `bytes` must be valid data for given `kind`
     #[must_use]
     pub unsafe fn new_str_unchecked(data: Box<Wtf8>, kind: StrKind) -> Self {
-        let len = match kind {
-            StrKind::Ascii => data.len().into(),
-            _ => StrLen::uncomputed(),
-        };
         Self {
-            data,
-            kind,
-            len,
+            data: Wtf8Buf::from_box(data),
+            metadata: StrMetadata::new(kind, None),
             index: Wtf8IndexSlot::new(),
         }
     }
@@ -319,17 +352,17 @@ impl StrData {
     /// `char_len` must be accurate.
     #[must_use]
     pub unsafe fn new_with_char_len(data: Box<Wtf8>, kind: StrKind, char_len: usize) -> Self {
+        let extra_bytes = data.len() - char_len;
         Self {
-            data,
-            kind,
-            len: char_len.into(),
+            data: Wtf8Buf::from_box(data),
+            metadata: StrMetadata::new(kind, Some(extra_bytes)),
             index: Wtf8IndexSlot::new(),
         }
     }
 
     #[inline]
     pub const fn as_wtf8(&self) -> &Wtf8 {
-        &self.data
+        self.data.as_slice()
     }
 
     /// Append `other`, growing the buffer in place where the allocator can.
@@ -338,44 +371,56 @@ impl StrData {
     /// still holds for them.
     pub fn push_wtf8(&mut self, other: &Wtf8) {
         let other_kind = other.str_kind();
-        let char_len = match self.len.0.load(Relaxed) {
-            usize::MAX => StrLen::uncomputed(),
-            len if other_kind.is_ascii() => (len + other.len()).into(),
-            len => (len + other.code_points().count()).into(),
-        };
-        let mut data = Wtf8Buf::from_box(core::mem::take(&mut self.data));
-        // Exact, so that boxing the result does not reallocate it again.
-        data.reserve_exact(other.len());
-        data.push_wtf8(other);
-        *self = Self {
-            data: data.into_box(),
-            kind: self.kind | other_kind,
-            len: char_len,
-            index: Wtf8IndexSlot::new(),
-        };
+        let kind = self.kind() | other_kind;
+        let extra_bytes = self.metadata.cached_extra_bytes().map(|extra_bytes| {
+            let other_char_len = match other_kind {
+                StrKind::Ascii => other.len(),
+                StrKind::Utf8 => unsafe { core::str::from_utf8_unchecked(other.as_bytes()) }
+                    .chars()
+                    .count(),
+                StrKind::Wtf8 => other.code_points().count(),
+            };
+            extra_bytes + (other.len() - other_char_len)
+        });
+        self.reserve_size_class_or_exact(other.len());
+        self.data.push_wtf8(other);
+        self.metadata.store(kind, extra_bytes);
+        self.index = Wtf8IndexSlot::new();
+    }
+
+    fn reserve_size_class_or_exact(&mut self, additional: usize) {
+        let len = self.data.len();
+        let needed = len + additional;
+        if needed <= self.data.capacity() {
+            return;
+        }
+        let with_spare = round_up_to_allocator_size_class(needed) - len;
+        if self.data.try_reserve_exact(with_spare).is_err() {
+            self.data.reserve_exact(additional);
+        }
     }
 
     // TODO: rename to to_str
     #[inline]
     pub fn as_str(&self) -> Option<&str> {
-        self.kind
+        self.kind()
             .is_utf8()
             .then(|| unsafe { core::str::from_utf8_unchecked(self.data.as_bytes()) })
     }
 
     pub fn as_ascii(&self) -> Option<&AsciiStr> {
-        self.kind
+        self.kind()
             .is_ascii()
             .then(|| unsafe { AsciiStr::from_ascii_unchecked(self.data.as_bytes()) })
     }
 
-    pub const fn kind(&self) -> StrKind {
-        self.kind
+    pub fn kind(&self) -> StrKind {
+        self.metadata.kind()
     }
 
     #[inline]
     pub fn as_str_kind(&self) -> PyKindStr<'_> {
-        match self.kind {
+        match self.kind() {
             StrKind::Ascii => {
                 PyKindStr::Ascii(unsafe { AsciiStr::from_ascii_unchecked(self.data.as_bytes()) })
             }
@@ -391,16 +436,21 @@ impl StrData {
         self.data.len()
     }
 
+    #[inline]
+    pub const fn capacity(&self) -> usize {
+        self.data.capacity()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
 
     #[inline]
     pub fn char_len(&self) -> usize {
-        match self.len.0.load(Relaxed) {
-            usize::MAX => self._compute_char_len(),
-            len => len,
-        }
+        self.metadata.cached_extra_bytes().map_or_else(
+            || self._compute_char_len(),
+            |extra_bytes| self.len() - extra_bytes,
+        )
     }
 
     #[cold]
@@ -411,8 +461,7 @@ impl StrData {
         } else {
             self.data.code_points().count()
         };
-        // len cannot be usize::MAX, since vec.capacity() < sys.maxsize
-        self.len.0.store(len, Relaxed);
+        self.metadata.store(self.kind(), Some(self.len() - len));
         len
     }
 
@@ -427,7 +476,7 @@ impl StrData {
     pub fn char_index_to_byte(&self, index: usize) -> usize {
         // For ASCII the two units coincide, and the table would be a Nth entry
         // saying N.
-        if self.kind.is_ascii() {
+        if self.kind().is_ascii() {
             return index.min(self.data.len());
         }
         let char_len = self.char_len();
@@ -475,7 +524,7 @@ impl StrData {
     /// like `s[1:-1]` should not build a table over the whole string.
     #[must_use]
     pub fn char_range_to_bytes(&self, range: core::ops::Range<usize>) -> core::ops::Range<usize> {
-        if self.kind.is_ascii() {
+        if self.kind().is_ascii() {
             return range;
         }
         let from_end = self.char_len() - range.end;
@@ -511,7 +560,7 @@ impl StrData {
     /// table already, and this is what turns a byte offset back into the answer
     /// a caller asked for in characters.
     pub fn byte_to_char_index(&self, bytepos: usize) -> usize {
-        if self.kind.is_ascii() {
+        if self.kind().is_ascii() {
             return bytepos;
         }
         let char_len = self.char_len();
@@ -904,6 +953,49 @@ mod tests {
         // Numeric but not a decimal digit, so it has no digit value.
         assert_eq!(char_to_decimal('½'), None);
         assert_eq!(char_to_decimal('가'), None);
+    }
+
+    const _: () = assert!(core::mem::size_of::<StrData>() == 5 * core::mem::size_of::<usize>());
+
+    #[test]
+    fn str_metadata_caches_large_lengths() {
+        let extra_bytes = StrMetadata::MAX_EXTRA_BYTES;
+        for kind in [StrKind::Utf8, StrKind::Wtf8] {
+            let metadata = StrMetadata::new(kind, None);
+            assert_eq!(metadata.cached_extra_bytes(), None);
+            metadata.store(kind, Some(extra_bytes));
+            assert_eq!(metadata.kind(), kind);
+            assert_eq!(metadata.cached_extra_bytes(), Some(extra_bytes));
+        }
+    }
+
+    #[test]
+    fn allocator_size_classes_split_each_doubling_in_four() {
+        for (size, class) in [
+            (1, 16),
+            (64, 64),
+            (65, 80),
+            (1024, 1024),
+            (1025, 1280),
+            (1281, 1536),
+            (1537, 1792),
+            (1793, 2048),
+            (usize::MAX, usize::MAX),
+        ] {
+            assert_eq!(round_up_to_allocator_size_class(size), class);
+        }
+    }
+
+    #[test]
+    fn push_wtf8_reuses_reserved_capacity() {
+        let mut data = StrData::from(Box::<str>::from("a"));
+        data.push_wtf8(Wtf8::new("b"));
+        let capacity = data.data.capacity();
+
+        while data.len() < capacity {
+            data.push_wtf8(Wtf8::new("c"));
+            assert_eq!(data.data.capacity(), capacity);
+        }
     }
 
     #[test]
